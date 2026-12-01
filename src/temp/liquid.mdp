@@ -12,6 +12,7 @@ energygrps      = System
 cutoff-scheme           = Verlet
 nstlist                 = 20
 vdwtype                 = Cut-off
+; Force-switch suits CHARMM-type force fields; the program writes Potential-shift for others (AMBER/GAFF).
 vdw-modifier            = Force-switch
 rvdw_switch             = 1.0
 rvdw                    = 1.2

@@ -21,7 +21,10 @@ from PyQt5.QtWidgets import QMessageBox, QMainWindow
 import process_lj_itp
 import generate_packmolinp, generate_data_csv
 from PyQt5 import QtCore
-from generate_fb_lj_in import save_fb_lj_in
+from generate_fb_lj_in import save_fb_lj_in, priors_block, esp_target_block
+import esp_target
+import fb_priors
+import mdp_settings
 class lj_logic:
     def select_coordinate_file_3(self):
         file_path, _ = QFileDialog.getOpenFileName(
@@ -67,7 +70,7 @@ class lj_logic:
             print(f"Created: {targets_path}")
             print(f"Created: {ligand_liquid_path}")
         except Exception as e:
-            QMessageBox.critical(self, "Fail", f"Failed to create directory：\n{str(e)}")
+            QMessageBox.critical(self, "Fail", f"Failed to create directory:\n{str(e)}")
     def execute_expansion_3(self):
         input_path = self.lineEdit_topology_file_3.text().strip()
         if not input_path:
@@ -140,13 +143,18 @@ class lj_logic:
         output_itp = os.path.join(project_base, project_name, "forcefield", "ligand_lj.itp")
         sigma_input = self.lineEdit_sigma.text().strip()
         epsilon_input = self.lineEdit_epsilon.text().strip()
+        refine = self.groupBox_charge.isChecked()
         if not os.path.exists(input_itp):
             QMessageBox.warning(self, "Error", f"Input file not found:\n{input_itp}\nPlease run expansion first.")
             return
-        if not sigma_input and not epsilon_input:
+        if not sigma_input and not epsilon_input and not refine:
             QMessageBox.information(self, "Info", "No atom IDs provided in Sigma or Epsilon fields.")
             return
-        success, msg = process_lj_itp.save_lj_itp(input_itp, output_itp, sigma_input, epsilon_input)
+        success, msg = process_lj_itp.save_lj_itp(
+            input_itp, output_itp, sigma_input, epsilon_input,
+            link_scaling=self.checkBox_link_lj.isChecked(), refine_charges=refine,
+            charge_groups_str=self.lineEdit_charge_groups.text().strip(),
+            balance_str=self.lineEdit_charge_balance.text().strip())
         if success:
             QMessageBox.information(self, "Success", f"Generated {output_itp}\n{msg}")
         else:
@@ -244,7 +252,7 @@ class lj_logic:
                     f.writelines(new_lines)
                 print(f"Successfully generated {liquid_top} with {num_molecules} molecules.")
             except Exception as e:
-                QMessageBox.warning(self, "Topolgy Error", f"Failed to update molecules in topology:\n{str(e)}")
+                QMessageBox.warning(self, "Topology Error", f"Failed to update molecules in topology:\n{str(e)}")
         else:
             QMessageBox.warning(self, "Warning", f"gas.top not found at {gas_top}, skipping liquid.top generation.")
         self.display_liquid_pdb(liquid_pdb)
@@ -318,18 +326,21 @@ class lj_logic:
             template_file,
             output_file,
             rho_denom=r_denom,
-            hvap_denom=h_denom
+            hvap_denom=h_denom,
+            eps0_input=self.lineEdit_dielectric.text().strip(),
+            eps0_denom=getattr(self, "denom_eps0", "")
         )
         if success:
             print(f"Generated {output_file}")
         else:
             QMessageBox.critical(self, "Error", f"Failed to generate data.csv:\n{msg}")
+        return success
     def run_generate_fb_lj_in(self):
         project_base = self.lineEdit_project_folder_3.text().strip()
         project_name = self.lineEdit_project_name_3.text().strip()
         if not project_base or not project_name:
             QMessageBox.warning(self, "Warning", "Please ensure Project Folder and Name are filled.")
-            return False
+            return False, None
         project_full_path = os.path.join(project_base, project_name)
         output_path = os.path.join(project_full_path, "lj.in")
         fb_params = {
@@ -348,24 +359,140 @@ class lj_logic:
             "eig_lowerbound": getattr(self, "fb_eig_lowerbound", "0.01"),
             "penalty_additive": getattr(self, "fb_penalty_additive", "1.0"),
             "weight": self.lineEdit_weight_3.text().strip() or "1.0",
-            "liquid_eq_steps": self.lineEdit_liquid_eq_steps.text().strip() or "10000",
-            "liquid_md_steps": self.lineEdit_liquid_md_steps.text().strip() or "100000",
-            "liquid_timestep": self.lineEdit_liquid_timestep.text().strip() or "2.0",
-            "gas_md_steps": self.lineEdit_gas_md_steps.text().strip() or "100000",
-            "gas_timestep": self.lineEdit_gas_timestep.text().strip() or "1.0",
+            "liquid_eq_steps": self.lineEdit_liquid_eq_steps.text().strip() or "200000",
+            "liquid_md_steps": self.lineEdit_liquid_md_steps.text().strip() or "4000000",
+            "liquid_timestep": self.lineEdit_liquid_timestep.text().strip() or "1",
+            "gas_md_steps": self.lineEdit_gas_md_steps.text().strip() or "2000000",
+            "gas_timestep": self.lineEdit_gas_timestep.text().strip() or "0.5",
             "w_rho": self.lineEdit_w_rho.text().strip() or "1.0",
             "w_hvap": self.lineEdit_w_hvap.text().strip() or "1.0",
             "md_threads": self.lineEdit_md_threads.text().strip() or "1"
         }
         try:
+            optional = self.collect_lj_options(project_full_path)
+            if optional is None:
+                return False, None
+            fb_params.update(optional)
             save_fb_lj_in(output_path, **fb_params)
             print(f"ForceBalance LJ config generated: {output_path}")
             return True, project_full_path
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Failed to generate LJ config:\n{str(e)}")
             return False, None
+    def collect_lj_options(self, project_full_path):
+        """Optional ForceBalance settings; returns None if the run should not start."""
+        refine = self.groupBox_charge.isChecked()
+        itp = os.path.join(project_full_path, "forcefield", "ligand_lj.itp")
+        marked = os.path.exists(itp) and process_lj_itp.has_charge_markers(itp)
+        if refine and not marked:
+            QMessageBox.critical(self, "Error", "Charge refinement is on, but ligand_lj.itp has no charge "
+                                 "parameters. Please process the parameters again.")
+            return None
+        if marked and not refine:
+            answer = QMessageBox.question(self, "Charges", "ligand_lj.itp marks charges as parameters, but charge "
+                                          "refinement is off. Run anyway?")
+            if answer != QMessageBox.Yes:
+                return None
+        options = {
+            "error_tolerance": self.lineEdit_error_tolerance.text().strip() or "1",
+            "finite_difference_h": self.lineEdit_fd_h.text().strip() or "0.001",
+        }
+        if not self.lineEdit_enthalpy_of_vaporization.text().strip():
+            options["w_hvap"] = "0"
+            print("No enthalpy of vaporization entered; w_hvap is set to 0.")
+        priors = fb_priors.priors_for(self.fb_priors, ("VDWS", "VDWT"))
+        if self.lineEdit_dielectric.text().strip():
+            options["eps0_line"] = "w_eps0  %s\n" % (self.lineEdit_w_eps0.text().strip() or "1.0")
+        if refine:
+            priors["COUL"] = self.fb_priors.get("COUL") or "0.05"
+            if not self.fb_priors.get("COUL"):
+                print("No COUL prior in the ForceBalance global settings; 0.05 e is used for the charges.")
+            # Neutrality is built into the charge expressions.
+            options["constrain_charge"] = "0"
+            esp_file = self.lineEdit_esp_file.text().strip()
+            if esp_file:
+                values = esp_target.prepare_esp_target(
+                    esp_file, itp, os.path.join(project_full_path, "targets", "ligand_liquid", "gas.top"),
+                    os.path.join(project_full_path, "targets", "ligand_esp"))
+                scale = float(self.lineEdit_esp_scale.text().strip() or "0.001")
+                weight = esp_target.esp_weight(values, scale)
+                options["esp_target"] = esp_target_block("ligand_esp", weight)
+                # Normalizing the target weights would change their balance against the priors.
+                options["normalize_weights"] = "0"
+                print(f"ESP target: {len(values)} points, weight {weight:.3f}; normalize_weights set to 0")
+            else:
+                answer = QMessageBox.question(self, "No ESP data", "Without ESP data the charges are restrained "
+                                              "only by their priors. Continue?")
+                if answer != QMessageBox.Yes:
+                    return None
+        options["priors_block"] = priors_block(priors)
+        if str(getattr(self, "fb_criteria", "1")).strip() in ("1", "1.0"):
+            print("Note: with criteria = 1, ForceBalance can stop at the first rejected step of a noisy liquid fit. "
+                  "Consider criteria = 2 in the ForceBalance global settings.")
+        return options
+
+    def select_esp_file_3(self):
+        file_path, _ = QFileDialog.getOpenFileName(
+            self, "Select ESP data", "./", "ForceBalance qdata (*.txt);;All Files (*)")
+        if file_path:
+            self.lineEdit_esp_file.setText(file_path)
+
+    def run_compute_esp_3(self):
+        project_base = self.lineEdit_project_folder_3.text().strip()
+        project_name = self.lineEdit_project_name_3.text().strip()
+        pdb_file = self.coordinate_file_Edit_3.text().strip()
+        if not project_base or not project_name:
+            QMessageBox.warning(self, "Warning", "Please ensure Project Folder and Name are filled.")
+            return
+        if not pdb_file or not os.path.exists(pdb_file):
+            QMessageBox.warning(self, "Warning", "Please select a valid Coordinate (PDB) file.")
+            return
+        if hasattr(self, "esp_process") and self.esp_process.state() != QProcess.NotRunning:
+            QMessageBox.warning(self, "Warning", "An ESP calculation is already running.")
+            return
+        out_dir = os.path.abspath(os.path.join(project_base, project_name, "esp_qm"))
+        os.makedirs(out_dir, exist_ok=True)
+        self.esp_output_file = os.path.join(out_dir, "qdata.txt")
+        if os.path.exists(self.esp_output_file):
+            os.remove(self.esp_output_file)
+        arguments = [os.path.join(os.path.abspath(os.getcwd()), "generate_esp.py"),
+                     "--pdb", os.path.abspath(pdb_file), "--out", out_dir,
+                     "--method", self.comboBox_esp_method.currentText(),
+                     "--basis", self.comboBox_esp_basis.currentText(),
+                     "--charge", self.lineEdit_esp_charge.text().strip() or "0",
+                     "--multiplicity", self.lineEdit_esp_multiplicity.text().strip() or "1",
+                     "--threads", str(self.psi4_cpu), "--memory", str(self.psi4_memory)]
+        self.esp_log = ""
+        self.esp_process = QProcess(self)
+        self.esp_process.setWorkingDirectory(out_dir)
+        self.esp_process.setProcessChannelMode(QProcess.MergedChannels)
+        self.esp_process.readyReadStandardOutput.connect(self.on_esp_output_3)
+        self.esp_process.finished.connect(self.on_esp_finished_3)
+        self.esp_progress = QProgressDialog("Computing the electrostatic potential with Psi4...", "Cancel", 0, 0, self)
+        self.esp_progress.setWindowTitle("ESP Status")
+        self.esp_progress.setWindowModality(Qt.WindowModal)
+        self.esp_progress.canceled.connect(self.esp_process.kill)
+        self.esp_progress.show()
+        self.esp_process.start(sys.executable, arguments)
+
+    def on_esp_output_3(self):
+        text = self.esp_process.readAllStandardOutput().data().decode('utf-8', errors='ignore')
+        if text:
+            print(text.strip())
+            self.esp_log += text
+
+    def on_esp_finished_3(self, exit_code, exit_status):
+        self.esp_progress.canceled.disconnect()
+        self.esp_progress.close()
+        if exit_status == QProcess.NormalExit and exit_code == 0 and os.path.exists(self.esp_output_file):
+            self.lineEdit_esp_file.setText(self.esp_output_file)
+            QMessageBox.information(self, "Success", f"ESP data written:\n{self.esp_output_file}")
+        else:
+            QMessageBox.critical(self, "Error", "The ESP calculation failed:\n" + self.esp_log[-1500:])
+
     def run_full_workflow_3(self):
-        self.run_generate_data_csv()
+        if self.run_generate_data_csv() is False:
+            return
         success, working_dir = self.run_generate_fb_lj_in()
         if success:
             try:
@@ -377,7 +504,13 @@ class lj_logic:
                     source_path = os.path.join(temp_dir, mdp_file)
                     destination_path = os.path.join(target_liquid_dir, mdp_file)
                     if os.path.exists(source_path):
-                        shutil.copy(source_path, destination_path)
+                        if mdp_file == "liquid.mdp":
+                            modifier = mdp_settings.write_liquid_mdp(
+                                source_path, os.path.join(working_dir, "forcefield", "ligand_lj.itp"),
+                                destination_path)
+                            print(f"liquid.mdp: vdw-modifier = {modifier or 'as in the template'}")
+                        else:
+                            shutil.copy(source_path, destination_path)
                         print(f"Copied {mdp_file} to {target_liquid_dir}")
                     else:
                         print(f"Warning: Source file {source_path} not found.")
@@ -408,9 +541,7 @@ class lj_logic:
                     self.lj_handler.parse_and_save(self.fb_log_cache_lj)
                     print('#------------lj_handler--process----')
     def on_fb_finished_lj(self, exit_code, exit_status):
+        self.on_fb_lj_output()
         if hasattr(self, 'progress_dialog') and self.progress_dialog:
             self.progress_dialog.close()
-        if exit_status == QProcess.NormalExit and exit_code == 0:
-            QMessageBox.information(self, "Success", "LJ Optimization finished successfully!")
-        else:
-            QMessageBox.critical(self, "Error", f"LJ Optimization failed with exit code: {exit_code}")
+        self.report_forcebalance("LJ optimization", exit_code, exit_status, self.fb_log_cache_lj)

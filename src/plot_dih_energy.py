@@ -90,7 +90,7 @@ def _build_energy_figure(df):
 
     ax.set_facecolor("white")
     ax.set_title("Energy Analysis", fontsize=READABLE_FONTS["title"], fontweight="bold", pad=16)
-    ax.set_xlabel("Atom Index", fontsize=READABLE_FONTS["label"])
+    ax.set_xlabel("Conformation index", fontsize=READABLE_FONTS["label"])
     ax.set_ylabel("Energy (kJ/mol)", fontsize=READABLE_FONTS["label"])
     ax.tick_params(axis="both", which="major", labelsize=READABLE_FONTS["ticks"], pad=6)
     ax.grid(False)

@@ -7,7 +7,7 @@ def generate_fb_vib(output_path, **kwargs):
     with open(template_file, 'r', encoding='utf-8') as f:
         template_content = f.read()
     try:
-        formatted_content = template_content.format(**kwargs)
+        formatted_content = template_content.format(**dict({"priors_block": ""}, **kwargs))
         with open(output_path, 'w', encoding='utf-8') as f:
             f.write(formatted_content)
         print(f"成功生成文件: {output_path}")

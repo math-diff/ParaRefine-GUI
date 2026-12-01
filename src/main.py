@@ -3,12 +3,15 @@ import os
 import re
 from PyQt5.QtWidgets import QApplication, QMainWindow, QFileDialog, QMessageBox, QProgressDialog
 from gui import MyMainWindow, Psi4SettingDialog, FbSettingDialog, VibAnimateDialog,PackmolViewDialog
-from PyQt5.QtCore import QProcess, Qt, QUrl
+from PyQt5.QtCore import QProcess, Qt, QUrl, QTimer
 import expand_gromacs_includes
 import split_topol, process_fb_itp, process_user_params
 import shutil, update_coord
 import generate_psi4_dat, psi4out_convert_vdata
 from generate_fb_vib_in import generate_fb_vib
+from generate_fb_lj_in import priors_block
+import fb_priors
+import fb_status
 import anifrq_all, generate_vib_html
 import glob
 import remove_vib_modes
@@ -67,6 +70,7 @@ class MainWindowLogic(MyMainWindow, dih_logic, lj_logic, AnalyzeLogic):
         self.pushButton_process_input.clicked.connect(self.run_process_input_pdb)
         self.compute_button.clicked.connect(self.run_psi4_all)
         self.checkBox_select_all.toggled.connect(self.on_select_all_toggled)
+        self.browse_user_vdata.clicked.connect(self.select_user_vdata)
         self.run_button.clicked.connect(self.run_full_workflow)
         self.connect_dih_tab_signals()
     def connect_dih_tab_signals(self):
@@ -91,6 +95,8 @@ class MainWindowLogic(MyMainWindow, dih_logic, lj_logic, AnalyzeLogic):
         self.pushButton_process_itp.clicked.connect(self.run_process_lj_itp)
         self.pushButton_start_modeling.clicked.connect(self.run_generate_packmolinp_gmx)
         self.run_button_3.clicked.connect(self.run_full_workflow_3)
+        self.pushButton_esp_browse.clicked.connect(self.select_esp_file_3)
+        self.pushButton_esp_compute.clicked.connect(self.run_compute_esp_3)
         self.connect_analyze_tab_signals()
     def connect_analyze_tab_signals(self):
         self.pushButton_browse_Score.clicked.connect(self.select_analyze_score_file)
@@ -124,6 +130,35 @@ class MainWindowLogic(MyMainWindow, dih_logic, lj_logic, AnalyzeLogic):
         self.fb_process_lj.readyReadStandardError.connect(self.on_fb_lj_output)
         self.fb_process_lj.finished.connect(self.on_fb_finished_lj)
         self.fb_log_cache_lj = ""
+        for process, program in ((self.process, "psi4"), (self.fb_process, "ForceBalance.py"),
+                                 (self.fb_process_2, "ForceBalance.py"), (self.td_process, "torsiondrive-launch"),
+                                 (self.fb_process_lj, "ForceBalance.py")):
+            process.errorOccurred.connect(lambda error, name=program: self.on_process_start_error(error, name))
+    def on_process_start_error(self, error, program):
+        """A program that cannot be started never reports "finished", so say so here."""
+        if error != QProcess.FailedToStart:
+            return
+
+        def report():
+            if self.progress_dialog:
+                self.progress_dialog.close()
+                self.progress_dialog = None
+            QMessageBox.critical(self, "Error", f"Could not start {program}.\n"
+                                 "Check that the environment containing it is activated.")
+        QTimer.singleShot(0, report)
+    def report_forcebalance(self, name, exit_code, exit_status, log):
+        state, error = fb_status.outcome(exit_code, exit_status == QProcess.NormalExit, log)
+        if state == fb_status.CONVERGED:
+            QMessageBox.information(self, "Success", f"{name} finished and converged.")
+        elif state == fb_status.NOT_CONVERGED:
+            QMessageBox.warning(self, "Not converged", f"{name} finished without meeting the convergence criteria "
+                                "(for example at the maximum number of steps). Check the results before using them.")
+        elif state == fb_status.FAILED:
+            QMessageBox.critical(self, "Error", f"{name} stopped with an error.\n{error}\n\n"
+                                 "See the console output for details.")
+        else:
+            QMessageBox.warning(self, "Stopped", f"{name} stopped before finishing (cancelled or crashed). "
+                                "See the console output.")
     def select_coordinate_file(self):
         file_path, _ = QFileDialog.getOpenFileName(
             self,
@@ -133,6 +168,15 @@ class MainWindowLogic(MyMainWindow, dih_logic, lj_logic, AnalyzeLogic):
         )
         if file_path:
             self.coordinate_file_Edit.setText(file_path)
+    def select_user_vdata(self):
+        file_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Vibrational Data",
+            "./",
+            "ForceBalance vdata (*.txt);;All Files (*)"
+        )
+        if file_path:
+            self.lineEdit_user_vdata.setText(file_path)
     def select_topology_file(self):
         file_path, _ = QFileDialog.getOpenFileName(
             self,
@@ -173,7 +217,7 @@ class MainWindowLogic(MyMainWindow, dih_logic, lj_logic, AnalyzeLogic):
             print(f"Created: {psi4_working_path}")
             print(f"Created: {ligand_vib_path}")
         except Exception as e:
-            QMessageBox.critical(self, "Fail", f"Failed to create directory：\n{str(e)}")
+            QMessageBox.critical(self, "Fail", f"Failed to create directory:\n{str(e)}")
     def execute_expansion(self):
         input_path = self.lineEdit_topology_file.text().strip()
         if not input_path:
@@ -342,8 +386,9 @@ class MainWindowLogic(MyMainWindow, dih_logic, lj_logic, AnalyzeLogic):
         else:
             QMessageBox.critical(self, "Error", f"Psi4 failed with exit code: {exit_code}")
     def run_psi4_all(self):
-        step1_success, _ = self.run_psi4_generation_file()
+        step1_success, message = self.run_psi4_generation_file()
         if not step1_success:
+            QMessageBox.critical(self, "Error", message)
             return
         self.run_psi4()
     def run_anifrq_generation(self):
@@ -436,6 +481,13 @@ class MainWindowLogic(MyMainWindow, dih_logic, lj_logic, AnalyzeLogic):
         targets_ligand_vib_dir = os.path.join(project_base, project_name, "targets", "ligand_vib")
         input_file = os.path.join(targets_ligand_vib_dir, "vdata_start.txt")
         output_file = os.path.join(targets_ligand_vib_dir, "vdata.txt")
+        user_vdata = self.lineEdit_user_vdata.text().strip()
+        if user_vdata:
+            if not os.path.isfile(user_vdata):
+                QMessageBox.critical(self, "Error", f"User vdata file not found:\n{user_vdata}")
+                return False
+            input_file = user_vdata
+            print(f"Using the user's vibrational data: {user_vdata}")
         remove_str = self.lineEdit_remove_frequency.text().strip()
         success, msg = remove_vib_modes.process_removal(input_file, output_file, remove_str)
         if success:
@@ -558,6 +610,7 @@ class MainWindowLogic(MyMainWindow, dih_logic, lj_logic, AnalyzeLogic):
             return
         if not self.generate_optgeo_options():
             print("Workflow stopped at generate optgeo_options step")
+            return
         self.run_fb_vib()
     def run_fb_vib(self):
         project_base = self.lineEdit_project_folder.text().strip()
@@ -591,6 +644,9 @@ class MainWindowLogic(MyMainWindow, dih_logic, lj_logic, AnalyzeLogic):
             "wavenumber_tol": self.lineEdit_wavenumber.text().strip()
         }
         try:
+            fb_params["priors_block"] = priors_block(fb_priors.priors_for(
+                self.fb_priors, ("BONDSB", "BONDSK", "ANGLESB", "ANGLESK"),
+                itp_path=os.path.join(project_full_path, "forcefield", val_forcefield)))
             generate_fb_vib(output_path, **fb_params)
             print(f"Success! Fb config generated:\n{output_path}")
             print(f"Used forcefield file: {val_forcefield}")
@@ -600,6 +656,7 @@ class MainWindowLogic(MyMainWindow, dih_logic, lj_logic, AnalyzeLogic):
             QMessageBox.critical(self, "Error", f"Failed to generate config:\n{str(e)}")
     def run_forcebalance_exec(self, working_dir):
         self.fb_log_cache = ""
+        self.fb_error_cache = ""
         command = "ForceBalance.py"
         args = ["vib.in"]
         print(f"Starting ForceBalance in: {working_dir}")
@@ -626,27 +683,14 @@ class MainWindowLogic(MyMainWindow, dih_logic, lj_logic, AnalyzeLogic):
         if stderr:
             text_err = stderr.data().decode('utf-8', errors='ignore')
             print("FB_ERR:", text_err.strip())
+            self.fb_error_cache += text_err
     def on_fb_finished(self, exit_code, exit_status):
+        self.on_fb_output()
         if self.progress_dialog:
             self.progress_dialog.close()
             self.progress_dialog = None
-        error_keywords = ["Traceback", "Error:", "CRITICAL", "exiting due to exception"]
-        if exit_status == QProcess.NormalExit and exit_code == 0:
-            found_error = False
-            for kw in error_keywords:
-                if kw in self.fb_log_cache:
-                    found_error = True
-                    break
-            if found_error:
-                QMessageBox.critical(self, "Error",
-                    "ForceBalance has errors.\n\n"
-                    "Please check the console output for 'Error'.")
-            else:
-                QMessageBox.information(self, "Success", "ForceBalance finished successfully!")
-        elif exit_status == QProcess.CrashExit:
-            print("ForceBalance process crashed or killed.")
-        else:
-            QMessageBox.critical(self, "Error", f"ForceBalance failed with exit code: {exit_code}")
+        self.report_forcebalance("ForceBalance (bonds and angles)", exit_code, exit_status,
+                                 self.fb_log_cache + "\n" + getattr(self, "fb_error_cache", ""))
 if __name__ == "__main__":
     app = QApplication(sys.argv)
     main_window = MainWindowLogic()

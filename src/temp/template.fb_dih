@@ -19,7 +19,7 @@ backup 0
 penalty_additive {penalty_additive}
 error_tolerance 1
 finite_difference_h 0.0001
-$end
+{priors_block}$end
 
 #########AbInitio_dih
 $target
@@ -32,4 +32,4 @@ w_energy {w_energy}
 w_force {w_force}
 coords scan.pdb
 writelevel 1
-$end
+{attenuate_block}$end

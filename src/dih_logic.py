@@ -18,7 +18,9 @@ from PyQt5.QtWebEngineWidgets import QWebEngineView, QWebEngineSettings
 from PyQt5.QtWebChannel import QWebChannel
 from PyQt5.QtCore import QObject, pyqtSlot, pyqtSignal, Qt
 from PyQt5.QtWidgets import QMessageBox, QMainWindow
-from process_dih_itp import save_dihedrals_to_itp
+from process_dih_itp import save_dihedrals_to_itp, apply_torsion_options, parse_periodicities, has_option_tags
+from generate_fb_lj_in import priors_block
+import fb_priors
 class AtomBridge(QObject):
     atomsSelected = pyqtSignal(list)
     def __init__(self, parent=None):
@@ -75,7 +77,7 @@ class dih_logic:
             print(f"Created: {targets_path}")
             print(f"Created: {scan_path}")
         except Exception as e:
-            QMessageBox.critical(self, "Fail", f"Failed to create directory：\n{str(e)}")
+            QMessageBox.critical(self, "Fail", f"Failed to create directory:\n{str(e)}")
     def execute_expansion_2(self):
         input_path = self.lineEdit_topology_file_2.text().strip()
         if not input_path:
@@ -376,12 +378,40 @@ class dih_logic:
             "w_force": self.lineEdit_w_force.text().strip()
         }
         try:
+            optional = self.collect_torsion_options(os.path.join(project_full_path, "forcefield", val_forcefield))
+            if optional is None:
+                return
+            fb_dih_params.update(optional)
             from generate_fb_dih_in import generate_fb_dih
             generate_fb_dih(output_path, **fb_dih_params)
             print(f"Success! Dihedral fitting config generated: {output_path}")
             self.run_forcebalance_exec_dih(project_full_path)
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Failed to generate dih.in:\n{str(e)}")
+    def collect_torsion_options(self, itp_path):
+        """Apply the optional torsion settings; returns the extra template values or None to stop."""
+        fix_phase = self.checkBox_fix_phase.isChecked()
+        periodicities = parse_periodicities(self.lineEdit_periodicities.text())
+        options = {}
+        if self.checkBox_attenuate.isChecked():
+            lower = float(self.lineEdit_energy_lower.text().strip() or "2.4")
+            upper = float(self.lineEdit_energy_upper.text().strip() or "30.0")
+            if not 0 < lower < upper:
+                raise ValueError("Energy limits need 0 < full weight below < zero weight above")
+            options["attenuate_block"] = "attenuate 1\nenergy_denom %g\nenergy_upper %g\n" % (lower, upper)
+        if fix_phase or periodicities or has_option_tags(itp_path):
+            dihedral_str = self.lineEdit_select_dihedral_angle.text().strip()
+            if not dihedral_str:
+                QMessageBox.warning(self, "Warning", "Select the dihedrals that the torsion options apply to.")
+                return None
+            success, msg, _ = apply_torsion_options(itp_path, dihedral_str, fix_phase, periodicities)
+            if not success:
+                QMessageBox.critical(self, "Error", msg)
+                return None
+            print(msg)
+        options["priors_block"] = priors_block(fb_priors.priors_for(self.fb_priors, itp_path=itp_path))
+        return options
+
     def run_forcebalance_exec_dih(self, working_dir):
         self.fb_log_cache_2 = ""
         from plot_data import FBOutputHandler
@@ -389,7 +419,7 @@ class dih_logic:
         self.fb_process_2.setWorkingDirectory(working_dir)
         self.fb_process_2.start("ForceBalance.py", ["dih.in"])
         self.progress_dialog = QProgressDialog("Running ForceBalance (Dihedral Fit)...", "Cancel", 0, 0, self)
-        self.progress_dialog.setWindowTitle("(Dihedral Fit Status")
+        self.progress_dialog.setWindowTitle("Dihedral Fit Status")
         self.progress_dialog.canceled.connect(self.kill_fb_process_2)
         self.progress_dialog.show()
     def kill_fb_process_2(self):
@@ -407,20 +437,11 @@ class dih_logic:
                 if hasattr(self, 'fb_handler'):
                     self.fb_handler.parse_and_save(self.fb_log_cache_2)
     def on_fb_finished_2(self, exit_code, exit_status):
+        self.on_fb_dih_output()
         if self.progress_dialog:
             self.progress_dialog.close()
             self.progress_dialog = None
-        error_keywords = ["Traceback", "Error:", "CRITICAL"]
-        if exit_status == QProcess.NormalExit and exit_code == 0:
-            found_error = any(kw in self.fb_log_cache_2 for kw in error_keywords)
-            if found_error:
-                QMessageBox.critical(self, "Error", "ForceBalance (Tab 2) had internal errors. Check console.")
-            else:
-                QMessageBox.information(self, "Success", "Dihedral Fit finished successfully!")
-        elif exit_status == QProcess.CrashExit:
-             print("Tab 2 process crashed/stopped.")
-        else:
-            QMessageBox.critical(self, "Error", f"Tab 2 Fit failed with exit code: {exit_code}")
+        self.report_forcebalance("ForceBalance (dihedral fit)", exit_code, exit_status, self.fb_log_cache_2)
     def run_full_workflow_2(self):
         if not self.copy_and_xyz_convert_pdb():
             return

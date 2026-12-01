@@ -1,8 +1,8 @@
 ; 模拟控制
-integrator              = md    ; 或者 sd (随机动力学) 在真空中控温更稳，但 md + v-rescale 也行
+integrator              = md ; ForceBalance 在气相运行时改用 sd (Langevin)，见 forcebalance-modify/src/gmxio.py
 dt                      = 0.002
-nsteps                  = 10000 ; 20ns，如果不跑那么久，改小点也没事，比如 2500000 (5ns)
-comm_mode               = angular  ; 移除平动和转动，防止分子乱飞
+nsteps                  = 10000 ; 步数和步长由 gas_md_steps、gas_timestep 覆盖
+comm_mode               = angular ; ForceBalance 在非周期体系运行时改为 None
 nstcomm                 = 100
 ; 输出控制
 nstxout                 = 0
@@ -22,14 +22,14 @@ coulombtype             = cut-off
 rcoulomb                = 0        ; 无限大
 vdwtype                 = cut-off
 rvdw                    = 0        ; 无限大
-; 你的液相用了 Force-switch，但真空中全原子对计算不需要 switch，直接算完即可
+; 气相单分子用无限截断，不需要 switch 或 shift
 ; 约束 (必须与液相一致!!!)
 constraints             = h-bonds  ; 之前的也是 h-bonds，必须匹配
 constraint_algorithm    = LINCS
 ; 温控
 tcoupl                  = v-rescale
 tc_grps                 = System
-tau_t                   = 0.1      ; 真空中单分子温度波动大，耦合时间可以稍微改小一点(0.1 或 0.5)，或者保持 1.0
+tau_t                   = 0.1 ; Langevin 运行时 ForceBalance 设为 1.0 并关闭 tcoupl
 ref_t                   = 298.0
 ; 生成速度
 gen_vel                 = yes

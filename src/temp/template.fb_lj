@@ -5,7 +5,7 @@ criteria {criteria}
 forcefield {forcefield}
 penalty_type {penalty_type}
 normalize_weights {normalize_weights}
-constrain_charge 1
+constrain_charge {constrain_charge}
 maxstep {maxstep}
 convergence_step {convergence_step}
 convergence_objective {convergence_objective}
@@ -17,9 +17,9 @@ adaptive_factor {adaptive_factor}
 eig_lowerbound {eig_lowerbound}
 backup 0
 penalty_additive {penalty_additive}
-error_tolerance 1
-finite_difference_h 0.001
-$end
+error_tolerance {error_tolerance}
+finite_difference_h {finite_difference_h}
+{priors_block}$end
 
 #########liquid
 $target
@@ -29,9 +29,13 @@ weight {weight}
 liquid_eq_steps    {liquid_eq_steps}
 liquid_md_steps     {liquid_md_steps}
 liquid_timestep         {liquid_timestep}
+liquid_interval         1.0
+gas_eq_steps       100000
 gas_md_steps       {gas_md_steps}
 gas_timestep            {gas_timestep}
+gas_interval            0.5
 w_rho  {w_rho}
 w_hvap  {w_hvap}
-md_threads  {md_threads}
+{eps0_line}md_threads  {md_threads}
 $end
+{esp_target}

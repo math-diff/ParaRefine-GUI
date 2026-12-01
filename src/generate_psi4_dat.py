@@ -2,6 +2,14 @@ import os
 import re
 from pathlib import Path
 from typing import Tuple, Union
+def reference_line(multiplicity, method):
+    """Open-shell molecules need an unrestricted reference; singlets keep the Psi4 default."""
+    if str(multiplicity).strip() in ("", "1"):
+        return ""
+    wavefunction_method = str(method).strip().lower() in ("hf", "mp2", "mp3", "ccsd", "ccsd(t)")
+    return "    reference     %s\n" % ("uhf" if wavefunction_method else "uks")
+
+
 def create_psi4_file(
     charge: int,
     multiplicity: int,
@@ -50,7 +58,8 @@ def create_psi4_file(
             "{METHOD}": str(method),
             "{MEMORY_SIZE}": str(memory),
             "{THREAD_CPU}": str(threads),
-            "{COORDINATES}": coordinates_str
+            "{COORDINATES}": coordinates_str,
+            "{REFERENCE_LINE}": reference_line(multiplicity, method)
         }
         for key, value in replacements.items():
             content = content.replace(key, value)

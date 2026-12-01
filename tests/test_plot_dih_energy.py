@@ -23,7 +23,7 @@ SAMPLE_DATA = """\
 """
 
 
-def test_plot_energy_uses_atom_index_label_and_energy_units(tmp_path):
+def test_plot_energy_uses_conformation_label_and_energy_units(tmp_path):
     data_path = tmp_path / "EnergyCompare.txt"
     out_path = tmp_path / "dih_energy.png"
     data_path.write_text(SAMPLE_DATA, encoding="utf-8")
@@ -41,7 +41,7 @@ def test_plot_energy_uses_atom_index_label_and_energy_units(tmp_path):
 
     ax = fig.axes[0]
     assert ax.get_title() == "Energy Analysis"
-    assert ax.get_xlabel() == "Atom Index"
+    assert ax.get_xlabel() == "Conformation index"
     assert ax.get_ylabel() == "Energy (kJ/mol)"
     assert ax.xaxis.label.get_fontsize() >= 20
     assert ax.yaxis.label.get_fontsize() >= 20

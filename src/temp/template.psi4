@@ -11,14 +11,14 @@ molecule {
 
 set {
     basis         {BASIS_SET}  
-    scf_type      df           
+{REFERENCE_LINE}    scf_type      df           
     g_convergence gau_tight
-    hessian_write on
     guess         sad
    print         1
 maxiter       150
 geom_maxiter  100 
 }
 optimize('{METHOD}')
+set hessian_write on
 frequency('{METHOD}')
 

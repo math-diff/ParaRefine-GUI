@@ -1,4 +1,23 @@
 import os
+
+
+def _header_length(lines):
+    """Number of lines before the first mode: comments, atom count, title line and geometry."""
+    index = 0
+    while index < len(lines) and (not lines[index].strip() or lines[index].lstrip().startswith('#')):
+        index += 1
+    if index == len(lines) or not lines[index].strip().isdigit():
+        return None
+    natoms = int(lines[index].strip())
+    index += 2  # the atom count and the title line
+    found = 0
+    while index < len(lines) and found < natoms:
+        if len(lines[index].split()) >= 4 and not lines[index].lstrip().startswith('#'):
+            found += 1
+        index += 1
+    return index if found == natoms else None
+
+
 def process_removal(input_path, output_path, remove_str):
     target_points = []
     target_ranges = []
@@ -26,10 +45,14 @@ def process_removal(input_path, output_path, remove_str):
         return False, f"Input file not found: {input_path}"
     with open(input_path, 'r') as f:
         lines = f.readlines()
-    output_lines = []
+    header = _header_length(lines)
+    if header is None:
+        return False, ("Unrecognized vdata file: expected the number of atoms, a title line and the geometry "
+                       "before the vibrational modes.")
+    output_lines = lines[:header]
     skip_block = False
     removed_count = 0
-    for line in lines:
+    for line in lines[header:]:
         stripped = line.strip()
         parts = stripped.split()
         is_freq_line = False

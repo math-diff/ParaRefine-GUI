@@ -2,7 +2,7 @@ import os
 def extract_system_section(input_file, output_file="topol.top"):
     target_marker = "[ system ]"
     if not os.path.exists(input_file):
-        print(f"Error: no found '{input_file}'")
+        print(f"Error: not found '{input_file}'")
         return
     try:
         with open(input_file, 'r', encoding='utf-8') as f:

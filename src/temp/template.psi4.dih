@@ -12,8 +12,7 @@ molecule {
 set {
     basis         {BASIS_SET}  
     scf_type      df           
-    hessian_write on
-    guess         sad
+{REFERENCE_LINE}    guess         sad
    print         1
 maxiter       150
 geom_maxiter  100 
