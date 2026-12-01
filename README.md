@@ -8,6 +8,7 @@ Changes relative to ForceBalance 1.9.6:
 - `OptGeoTarget_GMX`: optimized-geometry target evaluated with GROMACS.
 - Gas-phase (non-periodic) molecular dynamics uses Langevin dynamics (`integrator = sd`), because a single molecule is not ergodic with a global velocity-rescaling thermostat.
 - The enthalpy of vaporization is computed from potential energies, $\Delta H_\mathrm{vap} = \langle U_\mathrm{gas}\rangle - \langle U_\mathrm{liq} + PV\rangle / N + RT$.
+- GROMACS 2020 and later (which removed the group cut-off scheme): non-periodic calculations (torsion energies, geometry optimization, vibrations, electrostatic potential and gas phase) place the molecule in a large periodic box with the Verlet scheme and unshifted cut-offs of at least 5 nm, and liquid simulations couple temperature and pressure every 10 steps. GROMACS 2019 and earlier run with the original settings.
 
 After updating `forcebalance-modify`, reinstall it (Step 3) so that the changes take effect.
 
@@ -44,7 +45,7 @@ Liquid: 200 ps equilibration and 4 ns production (1 fs time step); gas: 2,000,00
 
 Before running the GUI, you must have the following external computational tools installed:
 - [Psi4](https://psicode.org/)
-- [GROMACS](https://www.gromacs.org/)
+- [GROMACS](https://www.gromacs.org/): the ForceBalance calculations were tested with 2019.6, 2021.7, 2022.5, 2024.4 and 2025.2. Force fields with virtual sites have not been tested with 2020 or later.
 - [OpenBabel](https://openbabel.org/)
 - [Packmol](https://m3g.github.io/packmol/)
 - [TorsionDrive](https://github.com/lpwgroup/torsiondrive)
@@ -68,7 +69,7 @@ conda activate pararefine
 
 # Install compilers and external tools
 conda install -c conda-forge compilers
-conda install -c conda-forge psi4 gromacs=2019.5 openbabel packmol torsiondrive simple-dftd3 dftd3-python
+conda install -c conda-forge psi4 gromacs=2025.2 openbabel packmol torsiondrive simple-dftd3 dftd3-python
 ```
 
 ### Step 3: Compile and Install the Modified ForceBalance

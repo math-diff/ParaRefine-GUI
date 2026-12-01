@@ -13,6 +13,8 @@ from builtins import str
 from builtins import range
 import os, sys
 import re
+import subprocess
+import numpy as np
 from forcebalance.nifty import *
 from forcebalance.nifty import _exec
 from forcebalance import BaseReader
@@ -24,7 +26,7 @@ from forcebalance.lipid import Lipid
 from forcebalance.interaction import Interaction
 from forcebalance.moments import Moments
 from forcebalance.vibration import Vibration
-from forcebalance.molecule import Molecule
+from forcebalance.molecule import Molecule, BuildLatticeFromLengthsAngles
 from forcebalance.thermo import Thermo
 from copy import deepcopy
 from forcebalance.qchemio import QChem_Dielectric_Energy
@@ -38,7 +40,38 @@ import random
 from forcebalance.output import getLogger
 logger = getLogger(__name__)
 
-def edit_mdp(fin=None, fout=None, options={}, defaults={}, verbose=False):
+def gmx_release_year(gmxpath, gmxsuffix=''):
+    """ Release year of a GROMACS 5+ installation (for example 2025), or 0 if it cannot be determined. """
+    try:
+        output = subprocess.check_output([os.path.join(gmxpath, 'gmx' + gmxsuffix), '--version'],
+                                         stderr=subprocess.STDOUT).decode('utf-8', errors='replace')
+    except (OSError, subprocess.CalledProcessError):
+        return 0
+    match = re.search(r'GROMACS version:\s*(\d{4})', output)
+    return int(match.group(1)) if match else 0
+
+def isolated_molecule_box(mol):
+    """
+    GROMACS 2020 and later cannot do non-periodic cut-off calculations: the group scheme is gone and
+    the Verlet scheme needs periodicity.  An isolated molecule is therefore centred in a large cubic
+    box, with unshifted plain cut-offs that include every intramolecular pair and no periodic image.
+
+    Returns a boxed copy of the molecule and the .mdp settings that go with it.
+    """
+    # Upper bound of the molecular size in nm; the cut-off leaves room for conformational changes.
+    size = max(2 * np.linalg.norm(xyz - xyz.mean(axis=0), axis=1).max() for xyz in mol.xyzs) / 10
+    cutoff = max(5.0, 2 * size + 2.0)
+    edge = 3 * cutoff
+    boxed = deepcopy(mol)
+    boxed.xyzs = [xyz - (xyz.max(axis=0) + xyz.min(axis=0)) / 2 + 10 * edge / 2 for xyz in mol.xyzs]
+    boxed.boxes = [BuildLatticeFromLengthsAngles(10 * edge, 10 * edge, 10 * edge, 90.0, 90.0, 90.0) for _ in mol.xyzs]
+    settings = OrderedDict([("pbc", "xyz"), ("cutoff_scheme", "Verlet"), ("ns_type", "grid"), ("nstlist", 10),
+                            ("verlet_buffer_tolerance", -1), ("rlist", "%.3f" % cutoff), ("coulombtype", "cut-off"),
+                            ("rcoulomb", "%.3f" % cutoff), ("coulomb_modifier", "none"), ("vdwtype", "cut-off"),
+                            ("rvdw", "%.3f" % cutoff), ("vdw_modifier", "none"), ("dispcorr", "no")])
+    return boxed, settings
+
+def edit_mdp(fin=None, fout=None, options={}, defaults={}, verbose=False, clashes=("pbc",)):
     """
     Read, create or edit a Gromacs MDP file.  The MDP file contains GROMACS run parameters.
     If the input file exists, it is parsed and options are replaced where "options" overrides them.
@@ -59,14 +92,15 @@ def edit_mdp(fin=None, fout=None, options={}, defaults={}, verbose=False):
     defaults : dict, optional
         defaults Dictionary containing "default" mdp options, added only if they don't already exist.
     verbose : bool, optional
-        Print out additional information        
+        Print out additional information
+    clashes : sequence of str, optional
+        Keys for which "options" may not contradict the input file.
 
     Returns
     -------
     OrderedDict
         Key-value pairs combined from the input .mdp and the supplied options/defaults and equivalent to what's printed in the output mdp.
     """
-    clashes = ["pbc"]
     # Make sure that the keys are lowercase, and the values are all strings.
     options = OrderedDict([(key.lower().replace('-','_'), str(val) if val is not None else None) for key, val in options.items()])
     # List of lines in the output file.
@@ -584,6 +618,19 @@ class GMX(Engine):
                 logger.error("Cannot find the GROMACS executables!\n")
                 raise RuntimeError
 
+        ## GROMACS 2020 removed the group cut-off scheme, which non-periodic calculations used.
+        self.no_group_scheme = self.gmxversion == 5 and gmx_release_year(self.gmxpath, self.gmxsuffix) >= 2020
+        self.isolated_box = False
+
+    def mdrun_flags(self, rerun=False):
+        """ Version-dependent mdrun options.  A molecule in a large empty box runs on one CPU rank. """
+        flags = ""
+        if rerun and not self.no_group_scheme:
+            flags += " -rerunvsite"
+        if self.isolated_box:
+            flags += " -nb cpu -ntmpi 1"
+        return flags
+
     def readsrc(self, **kwargs):
         """ Called by __init__ ; read files from the source directory. """
 
@@ -600,10 +647,12 @@ class GMX(Engine):
 
         self.gmx_defs = OrderedDict([("integrator", "md"), ("dt", "0.001"), ("nsteps", "0"),
                                      ("nstxout", "0"), ("nstfout", "0"), ("nstenergy", "1"), 
-                                     ("nstxtcout", "0"), ("constraints", "none"), ("cutoff-scheme", "group")])
+                                     ("nstxtcout", "0"), ("constraints", "none"),
+                                     ("cutoff-scheme", "Verlet" if self.no_group_scheme else "group")])
         gmx_opts = OrderedDict([])
         warnings = []
         self.pbc = pbc
+        self.isolated_box = self.no_group_scheme and not pbc
         self.have_constraints = False
         if pbc:
             minbox = min([self.mol.boxes[0].a, self.mol.boxes[0].b, self.mol.boxes[0].c])
@@ -700,6 +749,12 @@ class GMX(Engine):
                     # warn_press_key("None of the force field files %s are referenced in the .top file. "
                     #                "Are you referencing the files through C preprocessor directives?" % self.FF.fnms)
 
+        ## Without the group scheme, an isolated molecule is calculated in a large periodic box.
+        ## The engine works on its own copy of the coordinates; the target keeps the original ones.
+        if self.isolated_box:
+            self.mol, box_settings = isolated_molecule_box(self.mol)
+            gmx_opts.update(box_settings)
+
         ## Write out the trajectory coordinates to a .gro file.
         if hasattr(self, 'target') and hasattr(self.target,'shots'):
             self.mol.write("%s-all.gro" % self.name, selection=range(self.target.shots))
@@ -715,7 +770,8 @@ class GMX(Engine):
         else:
             logger.error("No .top file found, cannot continue.\n")
             raise RuntimeError
-        edit_mdp(fin=self.mdp, fout="%s.mdp" % self.name, options=gmx_opts, defaults=self.gmx_defs)
+        edit_mdp(fin=self.mdp, fout="%s.mdp" % self.name, options=gmx_opts, defaults=self.gmx_defs,
+                 clashes=() if self.isolated_box else ("pbc",))
 
         ## Call grompp followed by gmxdump to read the trajectory
         o = self.warngmx("grompp -c %s.gro -p %s.top -f %s.mdp -o %s.tpr" % (self.name, self.name, self.name, self.name), warnings=warnings)
@@ -892,8 +948,12 @@ class GMX(Engine):
 
         edit_mdp(fin="%s.mdp" % self.name, fout="%s-min.mdp" % self.name, options=min_opts)
 
-        self.warngmx("grompp -c %s.gro -p %s.top -f %s-min.mdp -o %s-min.tpr" % (self.name, self.name, self.name, self.name))
-        self.callgmx("mdrun -deffnm %s-min -nt 1" % self.name)
+        # In the large box no pair ever reaches the cut-off, so grompp's advice against a plain
+        # cut-off with L-BFGS is one more warning to let through.
+        maxwarn = 2 if self.isolated_box and min_opts["integrator"] == "l-bfgs" else 1
+        self.warngmx("grompp -c %s.gro -p %s.top -f %s-min.mdp -o %s-min.tpr" % (self.name, self.name, self.name, self.name),
+                     maxwarn=maxwarn)
+        self.callgmx("mdrun -deffnm %s-min -nt 1%s" % (self.name, self.mdrun_flags()))
         # self.callgmx("trjconv -f %s-min.trr -s %s-min.tpr -o %s-min.gro -ndec 9" % (self.name, self.name, self.name), stdin="System")
         self.callgmx("trjconv -f %s-min.trr -s %s-min.tpr -o %s-min.g96" % (self.name, self.name, self.name), stdin="System")
         self.callgmx("g_energy -xvg no -f %s-min.edr -o %s-min-e.xvg" % (self.name, self.name), stdin='Potential')
@@ -928,7 +988,7 @@ class GMX(Engine):
 
         ## Call grompp followed by mdrun.
         self.warngmx("grompp -c %s.gro -p %s.top -f %s-1.mdp -o %s.tpr" % (self.name, self.name, self.name, self.name))
-        self.callgmx("mdrun -deffnm %s -nt 1 -rerunvsite %s" % (self.name, "-rerun %s" % traj if traj else ''))
+        self.callgmx("mdrun -deffnm %s -nt 1%s %s" % (self.name, self.mdrun_flags(rerun=True), "-rerun %s" % traj if traj else ''))
 
         ## Gather information
         Result = OrderedDict()
@@ -1009,7 +1069,7 @@ class GMX(Engine):
         else:
             self.mol[shot].write("%s.gro" % self.name)
             self.warngmx("grompp -c %s.gro -p %s.top -f %s.mdp -o %s-1.tpr" % (self.name, self.name, self.name, self.name))
-            self.callgmx("mdrun -deffnm %s-1 -nt 1 -rerunvsite" % (self.name, self.name))
+            self.callgmx("mdrun -deffnm %s-1 -nt 1%s" % (self.name, self.mdrun_flags(rerun=True)))
             self.callgmx("g_energy -xvg no -f %s-1.edr -o %s-1-e.xvg" % (self.name, self.name), stdin='Potential')
             E = float(open("%s-1-e.xvg" % self.name).readlines()[0].split()[1])
             return E, 0.0
@@ -1030,7 +1090,7 @@ class GMX(Engine):
         ## Call grompp followed by mdrun for interacting system.
         self.warngmx("grompp -c %s.gro -p %s.top -f %s-i.mdp -n %s.ndx -o %s-i.tpr" % \
                          (self.name, self.name, self.name, self.name, self.name))
-        self.callgmx("mdrun -deffnm %s-i -nt 1 -rerunvsite -rerun %s-all.gro" % (self.name, self.name))
+        self.callgmx("mdrun -deffnm %s-i -nt 1%s -rerun %s-all.gro" % (self.name, self.mdrun_flags(rerun=True), self.name))
         self.callgmx("g_energy -f %s-i.edr -o %s-i-e.xvg -xvg no" % (self.name, self.name), stdin='Potential\n')
         I = []
         for line in open('%s-i-e.xvg' % self.name):
@@ -1040,7 +1100,7 @@ class GMX(Engine):
         ## Call grompp followed by mdrun for noninteracting system.
         self.warngmx("grompp -c %s.gro -p %s.top -f %s-x.mdp -n %s.ndx -o %s-x.tpr" % \
                          (self.name, self.name, self.name, self.name, self.name))
-        self.callgmx("mdrun -deffnm %s-x -nt 1 -rerunvsite -rerun %s-all.gro" % (self.name, self.name))
+        self.callgmx("mdrun -deffnm %s-x -nt 1%s -rerun %s-all.gro" % (self.name, self.mdrun_flags(rerun=True), self.name))
         self.callgmx("g_energy -f %s-x.edr -o %s-x-e.xvg -xvg no" % (self.name, self.name), stdin='Potential\n')
         X = []
         for line in open('%s-x-e.xvg' % self.name):
@@ -1116,7 +1176,7 @@ class GMX(Engine):
             self.mol[shot].write("%s.gro" % self.name)
             self.warngmx("grompp -c %s.gro -p %s.top -f %s-nm.mdp -o %s-nm.tpr" % (self.name, self.name, self.name, self.name))
 
-        self.callgmx("mdrun -deffnm %s-nm -nt 1 -mtx %s-nm.mtx -v" % (self.name, self.name))
+        self.callgmx("mdrun -deffnm %s-nm -nt 1 -mtx %s-nm.mtx -v%s" % (self.name, self.name, self.mdrun_flags()))
         self.callgmx("g_nmeig -s %s-nm.tpr -f %s-nm.mtx -of %s-nm.xvg -v %s-nm.trr -last 10000 -xvg no" % \
                          (self.name, self.name, self.name, self.name))
         self.callgmx("trjconv -s %s-nm.tpr -f %s-nm.trr -o %s-nm.g96" % (self.name, self.name, self.name), stdin="System")
@@ -1140,7 +1200,7 @@ class GMX(Engine):
     def generate_positions(self):
         ## Call grompp followed by mdrun.
         self.warngmx("grompp -c %s.gro -p %s.top -f %s.mdp -o %s.tpr" % (self.name, self.name, self.name, self.name))
-        self.callgmx("mdrun -deffnm %s -nt 1 -rerunvsite -rerun %s-all.gro" % (self.name, self.name))
+        self.callgmx("mdrun -deffnm %s -nt 1%s -rerun %s-all.gro" % (self.name, self.mdrun_flags(rerun=True), self.name))
         self.callgmx("trjconv -f %s.trr -o %s-out.g96 -novel -noforce" % (self.name, self.name), stdin='System')
         NewMol = Molecule("%s-out.g96" % self.name, build_topology-False)
         return NewMol.xyzs
@@ -1256,7 +1316,12 @@ class GMX(Engine):
 
         # In gromacs version 5, default cutoff scheme becomes verlet. 
         # Need to set to group for backwards compatibility
-        md_defs["cutoff-scheme"] = 'group'
+        md_defs["cutoff-scheme"] = 'Verlet' if self.no_group_scheme else 'group'
+        if self.no_group_scheme:
+            # Newer releases (seen in 2024.4 and 2025.2) couple only every 100 steps by default,
+            # which changed the density sampled from the same input.
+            md_defs["nsttcouple"] = 10
+            md_defs["nstpcouple"] = 10
         md_opts["nstenergy"] = nsave
         md_opts["nstcalcenergy"] = nsave
         md_opts["nstxout"] = nsave
@@ -1286,7 +1351,7 @@ class GMX(Engine):
                 eq_opts["pcoupl"] = self.gmx_eq_barostat
             edit_mdp(fin='%s.mdp' % self.name, fout="%s-eq.mdp" % self.name, options=eq_opts, defaults=eq_defs)
             self.warngmx("grompp -c %s -p %s.top -f %s-eq.mdp -o %s-eq.tpr" % (gro1, self.name, self.name, self.name), warnings=warnings, print_command=verbose)
-            self.callgmx("mdrun -v -deffnm %s-eq -nt %i -stepout %i" % (self.name, threads, nsave), print_command=verbose, print_to_screen=verbose)
+            self.callgmx("mdrun -v -deffnm %s-eq -nt %i -stepout %i%s" % (self.name, threads, nsave, self.mdrun_flags()), print_command=verbose, print_to_screen=verbose)
             gro2="%s-eq.gro" % self.name
         else:
             gro2=gro1
@@ -1295,7 +1360,7 @@ class GMX(Engine):
         if verbose: logger.info("Production run...\n")
         edit_mdp(fin="%s.mdp" % self.name, fout="%s-md.mdp" % self.name, options=md_opts, defaults=md_defs)
         self.warngmx("grompp -c %s -p %s.top -f %s-md.mdp -o %s-md.tpr" % (gro2, self.name, self.name, self.name), warnings=warnings, print_command=verbose)
-        self.callgmx("mdrun -v -deffnm %s-md -nt %i -stepout %i" % (self.name, threads, nsave), print_command=verbose, print_to_screen=verbose)
+        self.callgmx("mdrun -v -deffnm %s-md -nt %i -stepout %i%s" % (self.name, threads, nsave, self.mdrun_flags()), print_command=verbose, print_to_screen=verbose)
 
         self.mdtraj = '%s-md.trr' % self.name
 
