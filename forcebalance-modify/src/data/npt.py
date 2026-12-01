@@ -551,17 +551,17 @@ def main():
     numboots = 1000
 
     # The enthalpy of vaporization in kJ/mol.
-    Hvap_avg = mEne_avg - Ene_avg / NMol + kT - np.mean(pV) / NMol
-    Hvap_err = np.sqrt(Ene_err**2 / NMol**2 + mEne_err**2 + pV_err**2/NMol**2)
+    # Potential energies are used: at equal temperature and constraints the classical kinetic
+    # energies of the two phases cancel, and sampling them only adds statistical noise.
+    liquid_u_mean, liquid_u_error = mean_stderr(Potentials + pV)
+    gas_u_mean, gas_u_error = mean_stderr(mPotentials)
+    Hvap_avg = gas_u_mean - liquid_u_mean / NMol + kT
+    Hvap_err = np.sqrt((liquid_u_error / NMol)**2 + gas_u_error**2)
 
     # Build the first Hvap derivative.
-    GHvap = np.mean(G,axis=1)
-    GHvap += mBeta * (flat(np.dot(G, col(Energies))) / L - Ene_avg * np.mean(G, axis=1))
-    GHvap /= NMol
-    GHvap -= np.mean(mG,axis=1)
-    GHvap -= mBeta * (flat(np.dot(mG, col(mEnergies))) / L - mEne_avg * np.mean(mG, axis=1))
-    GHvap *= -1
-    GHvap -= mBeta * (flat(np.dot(G, col(pV))) / L - np.mean(pV) * np.mean(G, axis=1)) / NMol
+    GHvap = np.mean(mG, axis=1) + mBeta * (np.mean(mG * mPotentials, axis=1) - np.mean(mG, axis=1) * gas_u_mean)
+    GHvap -= (np.mean(G, axis=1) + mBeta * (np.mean(G * (Potentials + pV), axis=1)
+                                            - np.mean(G, axis=1) * liquid_u_mean)) / NMol
 
     Sep = printcool("Enthalpy of Vaporization: % .4f +- %.4f kJ/mol\nAnalytic Derivative:" % (Hvap_avg, Hvap_err))
     FF.print_map(vals=GHvap)

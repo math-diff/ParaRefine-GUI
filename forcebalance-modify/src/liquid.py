@@ -666,6 +666,7 @@ class Liquid(Target):
             self.AllResults[astrm]['Pts'].append(Points)
             self.AllResults[astrm]['mPts'].append(mPoints)
             self.AllResults[astrm]['E'].append(np.array(Energies))
+            self.AllResults[astrm]['U'].append(np.array(Potentials))
             self.AllResults[astrm]['V'].append(np.array(Vols))
             self.AllResults[astrm]['R'].append(np.array(Rhos))
             self.AllResults[astrm]['Dx'].append(np.array([d[:,0] for d in Dips]))
@@ -680,6 +681,7 @@ class Liquid(Target):
 
             if len(mPoints) > 0:
                 self.AllResults[astrm]['mE'].append(np.array([i for pt, i in zip(Points,mEnergies) if pt in mPoints]))
+                self.AllResults[astrm]['mU'].append(np.array([i for pt, i in zip(Points,mPotentials) if pt in mPoints]))
                 self.AllResults[astrm]['mG'].append(np.array([i for pt, i in zip(Points,mGrads) if pt in mPoints]))
 
             os.chdir(cwd)
@@ -797,6 +799,7 @@ class Liquid(Target):
         self.AllResults[astrm]['Pts'].append(Points)
         self.AllResults[astrm]['mPts'].append(Points)
         self.AllResults[astrm]['E'].append(np.array(Energies))
+        self.AllResults[astrm]['U'].append(np.array(Potentials))
         self.AllResults[astrm]['V'].append(np.array(Vols))
         self.AllResults[astrm]['R'].append(np.array(Rhos))
         self.AllResults[astrm]['Dx'].append(np.array([d[:,0] for d in Dips]))
@@ -813,14 +816,16 @@ class Liquid(Target):
             mE_idx = 0
             # QYD: here we use a dictionary to store the index in mE/mG, which is different with the index in Points
             mE_idx_dict = dict()
-            all_mEs, all_mGs = [], []
-            for pt, mEs, mGs in zip(Points, mEnergies, mGrads):
+            all_mEs, all_mUs, all_mGs = [], [], []
+            for pt, mEs, mUs, mGs in zip(Points, mEnergies, mPotentials, mGrads):
                 if pt in mPoints:
                     all_mEs.append(mEs)
+                    all_mUs.append(mUs)
                     all_mGs.append(mGs)
                     mE_idx_dict[pt] = mE_idx
                     mE_idx += 1
             self.AllResults[astrm]['mE'].append(np.array(all_mEs))
+            self.AllResults[astrm]['mU'].append(np.array(all_mUs))
             self.AllResults[astrm]['mG'].append(np.array(all_mGs))
 
         # Number of data sets belonging to this value of the parameters.
@@ -846,8 +851,11 @@ class Liquid(Target):
         G, GDx, GDy, GDz = \
             (np.hstack((np.concatenate(tuple(self.AllResults[astrm][i]), axis=2))) for i in ['G', 'GDx', 'GDy', 'GDz'])
 
+        U = np.hstack(tuple(self.AllResults[astrm]['U']))
+
         if len(mPoints) > 0:
             mE = np.hstack(tuple(self.AllResults[astrm]['mE']))
+            mU = np.hstack(tuple(self.AllResults[astrm]['mU']))
             mG = np.hstack((np.concatenate(tuple(self.AllResults[astrm]['mG']), axis=2)))
         Rho_calc = OrderedDict([])
         Rho_grad = OrderedDict([])
@@ -952,12 +960,15 @@ class Liquid(Target):
 
         # Arrays must be flattened now for calculation of properties.
         E = E.flatten()
+        U = U.flatten()
         V = V.flatten()
         R = R.flatten()
         Dx = Dx.flatten()
         Dy = Dy.flatten()
         Dz = Dz.flatten()
-        if len(mPoints) > 0: mE = mE.flatten()
+        if len(mPoints) > 0:
+            mE = mE.flatten()
+            mU = mU.flatten()
 
         for i, PT in enumerate(Points):
             T = PT[0]
@@ -986,10 +997,10 @@ class Liquid(Target):
                 ii = mPoints.index(PT)
                 mW = flat(mW2[:,ii])
                 mGbar = flat(np.dot(mG, col(mW)))
-                Hvap_calc[PT]  = np.dot(mW,mE) - np.dot(W,E)/NMol + kb*T - np.dot(W, PV)/NMol
-                Hvap_grad[PT]  = mGbar + mBeta*(flat(np.dot(mG,col(mW*mE))) - np.dot(mW,mE)*mGbar)
-                Hvap_grad[PT] -= (Gbar + mBeta*(flat(np.dot(G,col(W*E))) - np.dot(W,E)*Gbar)) / NMol
-                Hvap_grad[PT] -= (mBeta*(flat(np.dot(G,col(W*PV))) - np.dot(W,PV)*Gbar)) / NMol
+                # From potential energies (see data/npt.py); U + PV is the liquid configurational enthalpy.
+                Hvap_calc[PT]  = np.dot(mW,mU) - np.dot(W,U+PV)/NMol + kb*T
+                Hvap_grad[PT]  = mGbar + mBeta*(flat(np.dot(mG,col(mW*mU))) - np.dot(mW,mU)*mGbar)
+                Hvap_grad[PT] -= (Gbar + mBeta*(flat(np.dot(G,col(W*(U+PV)))) - np.dot(W,U+PV)*Gbar)) / NMol
                 if self.do_self_pol:
                     Hvap_calc[PT] -= EPol
                     Hvap_grad[PT] -= GEPol

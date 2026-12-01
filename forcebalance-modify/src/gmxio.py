@@ -1238,6 +1238,12 @@ class GMX(Engine):
             md_defs["tc_grps"] = "System"
             md_defs["tcoupl"] = "v-rescale"
             md_defs["tau_t"] = 1.0
+        # Gas phase: a single molecule is not ergodic under a global velocity-rescaling
+        # thermostat, so non-periodic runs with temperature control use Langevin dynamics.
+        if temperature is not None and not self.pbc:
+            md_opts["integrator"] = "sd"
+            md_opts["tcoupl"] = "no"
+            md_opts["tau_t"] = 1.0
         if self.pbc:
             md_opts["comm_mode"] = "linear"
             if pressure is not None:
