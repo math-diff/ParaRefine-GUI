@@ -1,53 +1,77 @@
 # -*- coding: utf-8 -*-
-import pandas as pd
-import matplotlib.pyplot as plt
+"""Gradient of the objective function with respect to each fitted parameter at one iteration (paper Figure S2).
+
+Reads the grad-NNNN.data files written by the GUI ("Value" or "Gradient Value" column, then the parameter label).
+Parameters are listed top to bottom in file order; positive gradients are blue, negative ones red.
+"""
 import os
-def plot_gradient(input_path):
+
+import matplotlib.pyplot as plt
+
+import plot_style as ps
+
+FONTS = {"label": 16, "xticks": 14, "yticks": 12, "values": 11}
+
+
+def _load_gradients(input_path):
+    values, labels = [], []
+    with open(input_path, encoding="utf-8") as handle:
+        for line in handle:
+            text = line.strip()
+            if not text or set(text) <= set("-="):
+                continue
+            parts = text.split(None, 1)
+            try:
+                value = float(parts[0])
+            except ValueError:
+                continue  # header line
+            values.append(value)
+            labels.append(parts[1].strip() if len(parts) > 1 else "")
+    if not values:
+        raise ValueError(f"No gradient values found in {input_path}")
+    return values, labels
+
+
+def _build_gradient_figure(values, labels, annotate=False):
+    count = len(values)
+    fig, ax = plt.subplots(figsize=(12, max(6.0, 0.3 * count + 1.5)))
+    positions = list(range(count))
+    colors = ["skyblue" if value >= 0 else "salmon" for value in values]
+    bars = ax.barh(positions, values, color=colors, edgecolor="black", linewidth=0.8)
+    ax.set_yticks(positions)
+    ax.set_yticklabels(labels)
+    ax.invert_yaxis()
+    ax.axvline(0, color="black", linewidth=1)
+    ax.set_xlabel("Gradient value", fontsize=FONTS["label"])
+    ax.set_ylabel("Parameter", fontsize=FONTS["label"])
+    ax.tick_params(axis="x", labelsize=FONTS["xticks"])
+    ax.tick_params(axis="y", labelsize=FONTS["yticks"])
+    ax.grid(False)
+    ax.margins(y=0.01, x=0.08 if annotate else 0.04)
+    if annotate:
+        span = (max(values) - min(values)) or 1.0
+        for bar in bars:
+            width = bar.get_width()
+            offset = 0.01 * span if width >= 0 else -0.01 * span
+            ax.text(width + offset, bar.get_y() + bar.get_height() / 2, f"{width:.2e}", va="center",
+                    ha="left" if width >= 0 else "right", fontsize=FONTS["values"])
+    fig.tight_layout()
+    return fig
+
+
+def plot_gradient(input_path, show=True, return_figure=False, annotate=False, output_filename=None):
     if not os.path.exists(input_path):
-        print(f"错误: 找不到输入文件 {input_path}")
-        return
-    output_image_path = os.path.splitext(input_path)[0] + ".png"
-    try:
-        df = pd.read_csv(input_path, sep=r'\s{2,}', engine='python')
-    except Exception as e:
-        print(f"读取文件失败: {e}")
-        return
-    df.columns = [c.strip() for c in df.columns]
-    target_col = None
-    for col in df.columns:
-        if 'Value' in col:
-            target_col = col
-            break
-    if target_col:
-        df = df.rename(columns={target_col: 'Grad_Val'})
+        print(f"File not found: {input_path}")
+        return None
+    values, labels = _load_gradients(input_path)
+    fig = _build_gradient_figure(values, labels, annotate)
+    output_image_path = output_filename or os.path.splitext(input_path)[0] + ".png"
+    return ps.finish(fig, output_image_path, show, return_figure)
+
+
+if __name__ == "__main__":
+    target_file = "grad-0000.data"
+    if os.path.exists(target_file):
+        plot_gradient(target_file)
     else:
-        print(f"错误: 找不到数值列。")
-        return
-    df['Grad_Val'] = pd.to_numeric(df['Grad_Val'], errors='coerce')
-    df = df.dropna(subset=['Grad_Val', 'Parameter Label'])
-    df = df.iloc[::-1]
-    num_rows = len(df)
-    fig_height = max(8, num_rows * 0.3)
-    plt.figure(figsize=(12, fig_height))
-    colors = ['skyblue' if x >= 0 else 'salmon' for x in df['Grad_Val']]
-    bars = plt.barh(df['Parameter Label'], df['Grad_Val'], color=colors, edgecolor='black', alpha=0.8)
-    plt.axvline(0, color='black', linewidth=1)
-    x_min, x_max = df['Grad_Val'].min(), df['Grad_Val'].max()
-    x_range = x_max - x_min
-    padding = (x_range * 0.01) if x_range != 0 else 0.1
-    for bar in bars:
-        width = bar.get_width()
-        label_x_pos = width + padding if width >= 0 else width - padding
-        ha = 'left' if width >= 0 else 'right'
-        plt.text(label_x_pos, bar.get_y() + bar.get_height()/2, f'{width:.2e}',
-                 va='center', ha=ha, fontsize=13)
-    plt.xlabel('Gradient Value', fontsize=14)
-    plt.ylabel('Parameter Label', fontsize=14)
-    plt.title(f'Gradient Plot: {os.path.basename(input_path)}', fontsize=14, pad=15)
-    plt.grid(axis='x', linestyle=':', alpha=0.6)
-    plt.tick_params(axis='y', labelsize=12)
-    plt.margins(x=0.2)
-    plt.tight_layout()
-    plt.savefig(output_image_path, dpi=300, bbox_inches='tight')
-    print(f"图表已保存至: {output_image_path}")
-    plt.show()
+        print(f"File not found: {target_file}")

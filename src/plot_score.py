@@ -1,172 +1,71 @@
+"""Optimization progress (paper Figures 3 and 6).
+
+Objective target term, regularization, total objective and gradient norm against iteration, read from the
+score-NNNN.data files that the GUI writes during bonded, dihedral and liquid (LJ / charge) fits.
+"""
 import os
 
-import matplotlib.pyplot as plt
 import pandas as pd
-from matplotlib.ticker import MaxNLocator
 
+import plot_style as ps
 
-READABLE_FONTS = {
-    "suptitle": 22,
-    "title": 22,
-    "label": 20,
-    "ticks": 18,
-    "missing": 16,
+COLUMN_ALIASES = {
+    "Iter": "Iteration",
+    "|grad|": "Gradient",
+    "|gradient|": "Gradient",
+    "Grad": "Gradient",
+    "Reg": "Regularization",
+    "LiqLiq": "Target",
 }
+PANELS = [("Target", "blue"), ("Regularization", "green"), ("Total", "red"), ("Gradient", "purple")]
 
 
 def _load_score_frame(filename):
     try:
-        df = pd.read_csv(filename, sep=r"\s+", skiprows=[1])
+        df = ps.read_table(filename)
     except Exception as exc:
-        print(f"读取文件出错: {exc}")
+        print(f"Could not read {filename}: {exc}")
         return None
 
-    mapping = {
-        "Iter": "Iteration",
-        "|grad|": "Gradient",
-        "|gradient|": "Gradient",
-        "Grad": "Gradient",
-        "Reg": "Regularization",
-        "LiqLiq": "Target",
-    }
-    df.rename(columns=mapping, inplace=True)
-
+    df = df.rename(columns=COLUMN_ALIASES)
     if "Target" not in df.columns:
-        if "ligand_optgeo" in df.columns and "ligand_vib" in df.columns:
-            df["Target"] = df["ligand_optgeo"] + df["ligand_vib"]
-        elif "ligand_optgeo" in df.columns:
-            df["Target"] = df["ligand_optgeo"]
+        parts = [column for column in ("ligand_optgeo", "ligand_vib") if column in df.columns]
+        if parts:
+            df["Target"] = df[parts].apply(pd.to_numeric, errors="coerce").sum(axis=1)
 
     if "Iteration" not in df.columns:
-        print(f"错误：在文件 {filename} 中未找到迭代列 (Iter 或 Iteration)。")
+        print(f"No iteration column (Iter or Iteration) in {filename}.")
         return None
 
+    for column in df.columns:
+        df[column] = pd.to_numeric(df[column], errors="coerce")  # "N/A" gradients become gaps
+    df = df.dropna(subset=["Iteration"])
+    df["Iteration"] = df["Iteration"].astype(int)
     return df
 
 
-def _apply_readable_layout(fig):
-    fig.canvas.draw()
-    renderer = fig.canvas.get_renderer()
-    suptitle = fig._suptitle
-    top_axes = fig.axes[:2]
-    top_value = fig.subplotpars.top
-
-    if suptitle is None:
-        return
-
-    while top_value > 0.78:
-        title_box = suptitle.get_window_extent(renderer=renderer)
-        overlaps = [title_box.overlaps(ax.get_tightbbox(renderer)) for ax in top_axes]
-        if not any(overlaps):
-            return
-        top_value -= 0.03
-        fig.subplots_adjust(top=top_value)
-        fig.canvas.draw()
-        renderer = fig.canvas.get_renderer()
-
-
-def _adaptive_integer_ticks(iterations, max_ticks=10):
-    start = int(iterations.min())
-    end = int(iterations.max())
-    if start == end:
-        return [start]
-
-    candidate_steps = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50]
-    raw_step = max(1, (end - start + max_ticks - 2) // (max_ticks - 1))
-    step = next((item for item in candidate_steps if item >= raw_step), raw_step)
-    return list(range(start, end + 1, step))
-
-
-def _configure_axis_ticks(ax, iterations):
-    ax.set_xlim(float(iterations.min()), float(iterations.max()))
-    ax.set_xticks(_adaptive_integer_ticks(iterations))
-    ax.yaxis.set_major_locator(MaxNLocator(nbins=5, min_n_ticks=4, steps=[1, 2, 2.5, 5, 10]))
-
-
-def _build_score_figure(df, source_name):
-    plot_cols = ["Target", "Regularization", "Total", "Gradient"]
-    styles = {
-        "Target": {"color": "blue", "marker": "o"},
-        "Regularization": {"color": "green", "marker": "o"},
-        "Total": {"color": "red", "marker": "o"},
-        "Gradient": {"color": "purple", "marker": "o"},
-    }
-
-    fig, axes = plt.subplots(2, 2, figsize=(14.0, 14.0))
-    fig.subplots_adjust(left=0.08, right=0.98, bottom=0.08, top=0.86, hspace=0.44, wspace=0.30)
-    axes_flat = axes.flatten()
-
-    for i, col_name in enumerate(plot_cols):
-        ax = axes_flat[i]
-        ax.set_facecolor("white")
-
-        if col_name in df.columns:
-            style = styles.get(col_name, {"color": "black", "marker": "o"})
-            ax.plot(
-                df["Iteration"],
-                df[col_name],
-                marker=style["marker"],
-                markersize=8,
-                markerfacecolor=style["color"],
-                markeredgecolor="white",
-                markeredgewidth=0.8,
-                color=style["color"],
-                linewidth=2.2,
-            )
-            ax.set_xlabel("Iteration", fontsize=READABLE_FONTS["label"])
-            ax.set_ylabel("Value", fontsize=READABLE_FONTS["label"])
-            ax.tick_params(axis="both", which="major", labelsize=READABLE_FONTS["ticks"], pad=6)
-            ax.grid(False)
-            ax.margins(x=0.0, y=0.12)
+def _build_score_figure(df, source_name=None):
+    fig, axes = ps.new_grid(2, 2)
+    for ax, (column, color) in zip(axes.flat, PANELS):
+        ps.style_axis(ax, title=column, xlabel="Iteration", ylabel="Value")
+        if column in df.columns and df[column].notna().any():
+            ax.plot(df["Iteration"], df[column], color=color, marker="o", markerfacecolor=color, **ps.LINE)
         else:
-            ax.text(
-                0.5,
-                0.5,
-                f"{col_name} Not Found",
-                ha="center",
-                va="center",
-                color="gray",
-                fontsize=READABLE_FONTS["missing"],
-                transform=ax.transAxes,
-            )
-            ax.tick_params(axis="both", which="major", labelsize=READABLE_FONTS["ticks"], pad=6)
-            ax.grid(False)
-
-        ax.set_title(col_name, fontsize=READABLE_FONTS["title"], fontweight="bold", pad=10)
-        _configure_axis_ticks(ax, df["Iteration"])
-
-    fig.suptitle(
-        f"Optimization Progress: {source_name}",
-        fontsize=READABLE_FONTS["suptitle"],
-        fontweight="bold",
-        y=0.975,
-    )
-    _apply_readable_layout(fig)
+            ax.text(0.5, 0.5, f"{column} not found", ha="center", va="center", color="gray",
+                    fontsize=ps.FONTS["note"], transform=ax.transAxes)
+        ps.iteration_axis(ax, df["Iteration"])
+    ps.panel_letters(axes.flat)
     return fig
 
 
-def plot_and_save(filename, show=True, return_figure=False):
+def plot_and_save(filename, show=True, return_figure=False, output_filename=None):
     df = _load_score_frame(filename)
     if df is None:
         return None
 
-    source_name = os.path.basename(filename)
-    fig = _build_score_figure(df, source_name)
-
-    base_name = os.path.splitext(filename)[0]
-    output_name = f"{base_name}.png"
-    fig.savefig(output_name, dpi=300, bbox_inches="tight")
-    print(f"成功处理文件 {filename}，图表已保存为: {output_name}")
-
-    if show:
-        plt.show()
-    elif not return_figure:
-        plt.close(fig)
-
-    if return_figure:
-        return output_name, fig
-
-    return output_name
+    fig = _build_score_figure(df, os.path.basename(filename))
+    output_name = output_filename or os.path.splitext(filename)[0] + ".png"
+    return ps.finish(fig, output_name, show, return_figure)
 
 
 if __name__ == "__main__":
@@ -174,4 +73,4 @@ if __name__ == "__main__":
     if os.path.exists(target_file):
         plot_and_save(target_file)
     else:
-        print(f"未找到文件: {target_file}，请检查文件名。")
+        print(f"File not found: {target_file}")

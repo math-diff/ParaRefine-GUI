@@ -1,100 +1,130 @@
+"""Liquid-property optimization (paper Figure 8).
+
+Liquid objective term, density, enthalpy of vaporization and, when it is a target, the static dielectric constant
+against iteration, with the experimental reference as a dashed line. Reads the density-hvap-NNNN.data files the
+GUI writes during LJ / charge fits (one file per run holds the whole history) and, for the objective, the
+score-NNNN.data file next to each. Several runs, for example LJ-only and joint charge-LJ fits, are overlaid.
+"""
+import glob
 import os
+import re
 
-import matplotlib.pyplot as plt
 import pandas as pd
-from matplotlib.ticker import MaxNLocator
 
+import plot_style as ps
 
-READABLE_FONTS = {
-    "title": 22,
-    "label": 20,
-    "ticks": 18,
-    "legend": 16,
-}
+PANELS = [("objective", "Liquid target", "Value"),
+          ("Dens", "Density", "Density (kg/m$^3$)"),
+          ("Hvap", "Heat of vaporization", "Hvap (kJ/mol)"),
+          ("Eps", "Dielectric constant", r"$\varepsilon_r$")]
 
 
 def _load_density_hvap_frame(file_path):
-    df = pd.read_csv(file_path, sep=r"\s+", skiprows=[1])
-    required_cols = ["Iter", "Dens_Ref", "Dens_Calc", "Hvap_Ref", "Hvap_Calc"]
-    missing_cols = [column for column in required_cols if column not in df.columns]
-    if missing_cols:
-        raise ValueError(f"输入文件中缺少必要的列: {', '.join(missing_cols)}")
-
-    frame = df[required_cols].copy()
-    for column in required_cols:
-        frame[column] = pd.to_numeric(frame[column], errors="coerce")
-
-    frame.dropna(inplace=True)
-    frame["Iter"] = frame["Iter"].astype(int)
-    return frame
+    df = ps.read_table(file_path)
+    required = ["Iter", "Dens_Ref", "Dens_Calc"]
+    missing = [column for column in required if column not in df.columns]
+    if missing:
+        raise ValueError(f"Columns missing in {file_path}: {', '.join(missing)}")
+    df = df.apply(pd.to_numeric, errors="coerce").dropna(subset=["Iter"])
+    df["Iter"] = df["Iter"].astype(int)
+    return df
 
 
-def _adaptive_integer_ticks(iterations, max_ticks=8):
-    start = int(iterations.min())
-    end = int(iterations.max())
-    if start == end:
-        return [start]
-
-    candidate_steps = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50]
-    raw_step = max(1, (end - start + max_ticks - 2) // (max_ticks - 1))
-    step = next((item for item in candidate_steps if item >= raw_step), raw_step)
-    return list(range(start, end + 1, step))
-
-
-def _configure_axis(ax, iterations):
-    ax.set_xlabel("Iteration", fontsize=READABLE_FONTS["label"])
-    ax.tick_params(axis="both", which="major", labelsize=READABLE_FONTS["ticks"], pad=6)
-    ax.grid(False)
-    ax.margins(x=0.02, y=0.18)
-    ax.set_xticks(_adaptive_integer_ticks(iterations))
-    ax.yaxis.set_major_locator(MaxNLocator(nbins=5, min_n_ticks=4, steps=[1, 2, 2.5, 5, 10]))
+def _score_path(file_path):
+    folder = os.path.dirname(os.path.abspath(file_path))
+    match = re.search(r"(\d+)", os.path.basename(file_path))
+    if match:
+        candidate = os.path.join(folder, f"score-{match.group(1)}.data")
+        if os.path.exists(candidate):
+            return candidate
+    scores = sorted(glob.glob(os.path.join(folder, "score-*.data")))
+    return scores[-1] if scores else None
 
 
-def _build_density_hvap_figure(df):
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14.0, 6.5))
-    fig.subplots_adjust(left=0.08, right=0.98, bottom=0.16, top=0.82, wspace=0.32)
+def _load_objective(file_path):
+    path = _score_path(file_path)
+    if path is None:
+        return None
+    df = ps.read_table(path).rename(columns={"Iteration": "Iter", "Target": "LiqLiq"})
+    if "Iter" not in df.columns or "LiqLiq" not in df.columns:
+        return None
+    df = df[["Iter", "LiqLiq"]].apply(pd.to_numeric, errors="coerce").dropna()
+    return pd.Series(df["LiqLiq"].to_numpy(), index=df["Iter"].astype(int).to_numpy())
 
-    ax1.plot(df["Iter"], df["Dens_Ref"], color="black", linestyle="--", label="Dens_Ref", marker="o", linewidth=2.0)
-    ax1.plot(df["Iter"], df["Dens_Calc"], color="red", linestyle="-", label="Dens_Calc", marker="s", linewidth=2.0)
-    ax1.set_ylabel("Density (kg/m$^3$)", fontsize=READABLE_FONTS["label"])
-    ax1.set_title("Density: Ref vs Calc", fontsize=READABLE_FONTS["title"], fontweight="bold", pad=16)
-    _configure_axis(ax1, df["Iter"])
-    ax1.legend(fontsize=READABLE_FONTS["legend"], loc="best", frameon=False)
 
-    ax2.plot(df["Iter"], df["Hvap_Ref"], color="black", linestyle="--", label="Hvap_Ref", marker="o", linewidth=2.0)
-    ax2.plot(df["Iter"], df["Hvap_Calc"], color="blue", linestyle="-", label="Hvap_Calc", marker="^", linewidth=2.0)
-    ax2.set_ylabel("Hvap (kJ/mol)", fontsize=READABLE_FONTS["label"])
-    ax2.set_title("Hvap: Ref vs Calc", fontsize=READABLE_FONTS["title"], fontweight="bold", pad=16)
-    _configure_axis(ax2, df["Iter"])
-    ax2.legend(fontsize=READABLE_FONTS["legend"], loc="best", frameon=False)
+def _run_label(file_path):
+    parts = os.path.abspath(file_path).replace("\\", "/").split("/")
+    for index, part in enumerate(parts):
+        if part.endswith(".tmp") and index > 0:
+            return parts[index - 1]  # <project>/lj.tmp/<target>/iter_NNNN/file
+    return os.path.basename(os.path.dirname(os.path.abspath(file_path))) or os.path.basename(file_path)
 
+
+def _series(run, key):
+    if key == "objective":
+        objective = run["objective"]
+        return (list(objective.index), list(objective.values)) if objective is not None else ([], [])
+    column = f"{key}_Calc"
+    if column not in run["frame"]:
+        return [], []
+    data = run["frame"][["Iter", column]].dropna()
+    return list(data["Iter"]), list(data[column])
+
+
+def _reference(runs, key):
+    for run in runs:
+        column = f"{key}_Ref"
+        if column in run["frame"] and run["frame"][column].notna().any():
+            return float(run["frame"][column].dropna().iloc[0])
+    return None
+
+
+def _build_density_hvap_figure(runs):
+    panels = [panel for panel in PANELS if any(_series(run, panel[0])[0] for run in runs)]
+    if len(panels) == 4:
+        fig, axes = ps.new_grid(2, 2)
+    else:
+        fig, axes = ps.new_grid(1, len(panels), figsize=(7.0 * len(panels), 6.4),
+                                adjust={"left": 0.07, "right": 0.98, "bottom": 0.15, "top": 0.86, "wspace": 0.30})
+    axes = list(axes.flat)
+    last = max(max(_series(run, key)[0] or [0]) for run in runs for key, _, _ in panels)
+    for ax, (key, title, ylabel) in zip(axes, panels):
+        reference = None if key == "objective" else _reference(runs, key)
+        if reference is not None:
+            ax.plot(range(last + 1), [reference] * (last + 1), label="Experiment", **ps.EXPERIMENT_STYLE)
+        for (color, marker), run in zip(ps.RUN_STYLES, runs):
+            x, y = _series(run, key)
+            if x:
+                ax.plot(x, y, color=color, marker=marker, label=run["label"], **ps.LINE)
+        ps.style_axis(ax, title=title, xlabel="Iteration", ylabel=ylabel)
+        ps.iteration_axis(ax, range(last + 1), pad=0.02)
+
+    # Legend in the first panel: the runs, then the experimental reference (as in the paper).
+    handles, labels = {}, {}
+    for ax in axes:
+        for handle, label in zip(*ax.get_legend_handles_labels()):
+            handles.setdefault(label, handle)
+    order = [run["label"] for run in runs if run["label"] in handles] + (["Experiment"] if "Experiment" in handles else [])
+    axes[0].legend([handles[label] for label in order], order, fontsize=ps.FONTS["legend"], loc="upper right",
+                   frameon=False)
+    ps.panel_letters(axes)
     return fig
 
 
-def plot_data(file_path, output_filename=None, show=True, return_figure=False):
-    try:
-        df = _load_density_hvap_frame(file_path)
-        fig = _build_density_hvap_figure(df)
-
-        save_path = output_filename if output_filename else "density_hvap.png"
-        fig.savefig(save_path, dpi=300, bbox_inches="tight")
-        print(f"\n图表已保存为: {save_path}")
-
-        if show:
-            plt.show()
-        elif not return_figure:
-            plt.close(fig)
-
-        if return_figure:
-            return save_path, fig
-
-        return save_path
-    except FileNotFoundError:
-        print(f"错误：找不到文件 '{file_path}'")
+def plot_data(file_path, output_filename=None, show=True, return_figure=False, labels=None):
+    """file_path: one density-hvap-NNNN.data file, a list of them (one per run), or several joined with ';'."""
+    paths = ps.split_paths(file_path)
+    if not paths:
+        print("No density / Hvap file given.")
         return None
-    except Exception as exc:
-        print(f"处理数据时出错: {exc}")
-        return None
+    labels = list(labels) if labels else [_run_label(path) for path in paths]
+    if len(set(labels)) < len(labels):
+        labels = [f"{label} ({index + 1})" for index, label in enumerate(labels)]
+    runs = [{"label": label, "frame": _load_density_hvap_frame(path), "objective": _load_objective(path)}
+            for path, label in zip(paths, labels)]
+    fig = _build_density_hvap_figure(runs)
+    save_path = output_filename if output_filename else "density_hvap.png"
+    return ps.finish(fig, save_path, show, return_figure)
 
 
 if __name__ == "__main__":
@@ -102,4 +132,4 @@ if __name__ == "__main__":
     if os.path.exists(target_file):
         plot_data(target_file)
     else:
-        print(f"当前目录下未找到 {target_file}")
+        print(f"File not found: {target_file}")

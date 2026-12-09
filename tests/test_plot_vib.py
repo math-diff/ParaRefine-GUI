@@ -5,65 +5,55 @@ import matplotlib
 
 matplotlib.use("Agg")
 
-
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 import plot_vib  # noqa: E402
 
 
-SAMPLE_DATA = """\
-Mode     Reference       Calculated      Difference      Ref(dot)Calc
----------------------------------------------------------------------
-0        665.1672        590.5970        -74.5702        0.9091
-1        743.4010        646.9380        -96.4630        0.8037
-2        764.4655        708.2190        -56.2465        0.7601
-3        793.7008        683.8180       -109.8828        0.6661
-4        830.7141        762.4060        -68.3081        0.5316
-5        891.2300        820.1500        -71.0800        0.6000
-6        950.1250        910.2500        -39.8750        0.7000
-7       1012.5600       1001.3400        -11.2200        0.8100
-8       1075.3400       1118.1200         42.7800        0.8800
-"""
+def _vib_data(differences):
+    lines = ["Mode     Reference       Calculated      Difference      Ref(dot)Calc",
+             "-" * 75]
+    for mode, difference in enumerate(differences):
+        reference = 1000.0 + 10 * mode
+        lines.append(f"{mode:<8} {reference:<15.4f} {reference + difference:<15.4f} {difference:<15.4f} 0.95")
+    return "\n".join(lines) + "\n"
 
 
-def test_plot_difference_bar_uses_mode_step_two_and_labeled_units(tmp_path):
-    data_path = tmp_path / "vib-0016.data"
-    out_path = tmp_path / "vib-difference-0016.png"
-    data_path.write_text(SAMPLE_DATA, encoding="utf-8")
+INITIAL = [-75.0, -98.0, 120.0, -440.0, 30.0, 12.0, -5.0]
+FINAL = [-60.0, -80.0, 60.0, -210.0, 10.0, 5.0, -1.0]
 
-    output_path, fig = plot_vib.plot_difference_bar(
-        str(data_path),
-        str(out_path),
-        show=False,
-        return_figure=True,
-    )
+
+def test_single_file_gives_one_panel(tmp_path):
+    data = tmp_path / "vib-0000.data"
+    data.write_text(_vib_data(INITIAL), encoding="utf-8")
+
+    output_path, fig = plot_vib.plot_difference_bar(str(data), str(tmp_path / "vib-difference-0000.png"),
+                                                    show=False, return_figure=True)
 
     assert Path(output_path).exists()
-    assert fig.get_size_inches()[0] == 12
-    assert fig.get_size_inches()[1] == 6
-
+    assert (tmp_path / "vib-difference-0000.pdf").exists()
+    assert len(fig.axes) == 1
     ax = fig.axes[0]
-    assert ax.get_xlabel() == "Vibrational Mode"
-    assert ax.get_ylabel() == "Difference (cm$^{-1}$)"
-    assert ax.xaxis.label.get_fontsize() >= 20
-    assert ax.yaxis.label.get_fontsize() >= 20
+    assert ax.get_title(loc="left") == "Iteration 0"
+    assert ax.get_xlabel() == "Vibrational mode index"
+    assert "nu" in ax.get_ylabel() and "cm$^{-1}$" in ax.get_ylabel()
+    assert [patch.get_height() for patch in ax.patches] == INITIAL
+    assert not ax.spines["top"].get_visible() and not ax.spines["right"].get_visible()
 
-    xticks = list(ax.get_xticks())
-    assert xticks == [0, 2, 4, 6, 8]
-    xticklabels = ax.get_xticklabels()
-    yticklabels = ax.get_yticklabels()
-    assert [tick.get_text() for tick in xticklabels] == ["0", "2", "4", "6", "8"]
-    assert xticklabels[0].get_fontsize() >= 18
-    assert yticklabels[0].get_fontsize() >= 18
 
-    yticks = list(ax.get_yticks())
-    ytick_steps = [round(next_tick - tick, 8) for tick, next_tick in zip(yticks, yticks[1:])]
-    assert ytick_steps
-    assert set(ytick_steps) == {100.0}
+def test_several_files_are_stacked_in_iteration_order_with_one_scale(tmp_path):
+    first, last = tmp_path / "vib-0000.data", tmp_path / "vib-0016.data"
+    first.write_text(_vib_data(INITIAL), encoding="utf-8")
+    last.write_text(_vib_data(FINAL), encoding="utf-8")
 
-    fig.canvas.draw()
-    renderer = fig.canvas.get_renderer()
-    axes_box = ax.get_window_extent(renderer=renderer)
-    for label in xticklabels:
-        assert label.get_window_extent(renderer=renderer).y1 <= axes_box.y0
+    _, fig = plot_vib.plot_difference_bar(f"{last};{first}", str(tmp_path / "vib-difference-0000-0016.png"),
+                                          show=False, return_figure=True)
+
+    top, bottom = fig.axes
+    assert top.get_title(loc="left") == "A    Iteration 0"
+    assert bottom.get_title(loc="left") == "B    Iteration 16"
+    assert top.get_ylim() == bottom.get_ylim()
+    assert top.get_ylim()[0] < -440 and top.get_ylim()[1] > 120
+    assert bottom.get_xlabel() == "Vibrational mode index"
+    assert [patch.get_height() for patch in bottom.patches] == FINAL

@@ -88,6 +88,9 @@ class FBOutputHandler:
                     print(f"Error writing grad file: {e}")
         return score_file_path
 class LJOutputHandler:
+    """Parses the ForceBalance output of liquid (LJ / charge) fits and writes, per iteration,
+    density-hvap-NNNN.data (reference, calculated and delta of density, Hvap and, when it is a target, the static
+    dielectric constant) and score-NNNN.data (objective terms, total and gradient norm)."""
     def __init__(self, project_path):
         self.output_base = os.path.join(project_path, "lj.tmp", "ligand_liquid")
         self.history_phys = []
@@ -108,23 +111,25 @@ class LJOutputHandler:
         if search_start == -1: return
         current_content = clean_text[search_start:]
         f = r"[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?"
-        d_match = re.search(fr"Density \(kg m\^-3\).*?atm\s+({f})\s+({f})\s+\+-\s+{f}\s+({f})", current_content, re.DOTALL)
-        h_match = re.search(fr"Enthalpy of Vaporization \(kJ mol\^-1\).*?atm\s+({f})\s+({f})\s+\+-\s+{f}\s+({f})", current_content, re.DOTALL)
+        def table(title):
+            # reference, calculated and delta in the first row of a ForceBalance property table
+            m = re.search(fr"{title}.*?atm\s+({f})\s+({f})\s+\+-\s+{f}\s+({f})", current_content, re.DOTALL)
+            return [float(m.group(k)) for k in (1, 2, 3)] if m else [None, None, None]
+        d_vals = table(r"Density \(kg m\^-3\)")
+        h_vals = table(r"Enthalpy of Vaporization \(kJ mol\^-1\)")
+        e_vals = table(r"ligand_liquid Dielectric Constant")
         d_obj_m = re.search(fr"Density\s+({f})\s+{f}\s+{f}", current_content)
         h_obj_m = re.search(fr"Enthalpy of Vaporization\s+({f})\s+{f}\s+{f}", current_content)
+        e_obj_m = re.search(fr"(?m)^\s*Dielectric Constant\s+({f})\s+{f}\s+{f}", current_content)
         ll_match = re.search(fr"ligand_liquid\s+({f})\s+{f}\s+{f}", current_content)
         reg_match = re.search(fr"Regularization\s+({f})\s+{f}\s+{f}", current_content)
         total_m = re.search(fr"Objective Function Breakdown.*?Total\s+({f})", current_content, re.DOTALL)
-        if d_match and h_match and total_m:
+        if d_vals[0] is not None and total_m:
             grad_val = 0.0
             step_m = re.findall(fr"^\s*(\d+)\s+{f}\s+{f}\s+({f})\s+{f}", clean_text, re.MULTILINE)
             if step_m:
                 grad_val = float(step_m[-1][1])
-            self._update_history(self.history_phys, [
-                current_num,
-                float(d_match.group(1)), float(d_match.group(2)), float(d_match.group(3)),
-                float(h_match.group(1)), float(h_match.group(2)), float(h_match.group(3))
-            ])
+            self._update_history(self.history_phys, [current_num] + d_vals + h_vals + e_vals)
             self._update_history(self.history_scores, [
                 current_num,
                 float(d_obj_m.group(1)) if d_obj_m else 0.0,
@@ -132,7 +137,8 @@ class LJOutputHandler:
                 float(ll_match.group(1)) if ll_match else 0.0,
                 float(reg_match.group(1)) if reg_match else 0.0,
                 float(total_m.group(1)),
-                grad_val
+                grad_val,
+                float(e_obj_m.group(1)) if e_obj_m else None,
             ])
             iter_dir = os.path.join(self.output_base, self.current_iter_dir_name)
             os.makedirs(iter_dir, exist_ok=True)
@@ -148,20 +154,34 @@ class LJOutputHandler:
                 return
         history_list.append(data)
         history_list.sort(key=lambda x: x[0])
+    @staticmethod
+    def _cell(value, width, spec):
+        return f"{'nan':<{width}}" if value is None else f"{value:<{width}{spec}}"
     def _write_phys_file(self, num, iter_dir):
         path = os.path.join(iter_dir, f"density-hvap-{num:04d}.data")
-        header = f"{'Iter':<6} {'Dens_Ref':<12} {'Dens_Calc':<12} {'Dens_Delta':<10} {'Hvap_Ref':<12} {'Hvap_Calc':<12} {'Hvap_Delta':<10}\n"
+        has_eps = any(row[8] is not None for row in self.history_phys)
+        header = f"{'Iter':<6} {'Dens_Ref':<12} {'Dens_Calc':<12} {'Dens_Delta':<10} {'Hvap_Ref':<12} {'Hvap_Calc':<12} {'Hvap_Delta':<10}"
+        if has_eps:
+            header += f" {'Eps_Ref':<10} {'Eps_Calc':<10} {'Eps_Delta':<10}"
+        widths = [12, 12, 10, 12, 12, 10] + ([10, 10, 10] if has_eps else [])
         with open(path, 'w', encoding='utf-8') as f:
-            f.write(header + "-"*85 + "\n")
+            f.write(header + "\n" + "-"*(118 if has_eps else 85) + "\n")
             for r in self.history_phys:
-                f.write(f"{r[0]:<6d} {r[1]:<12.3f} {r[2]:<12.3f} {r[3]:<10.3f} {r[4]:<12.3f} {r[5]:<12.3f} {r[6]:<10.3f}\n")
+                cells = [f"{r[0]:<6d}"] + [self._cell(v, w, ".3f") for v, w in zip(r[1:], widths)]
+                f.write(" ".join(cells) + "\n")
     def _write_score_file(self, num, iter_dir):
         path = os.path.join(iter_dir, f"score-{num:04d}.data")
-        header = f"{'Iter':<6} {'Dens_Obj':<12} {'Hvap_Obj':<12} {'LiqLiq':<12} {'Reg':<10} {'Total':<12} {'Grad':<12}\n"
+        has_eps = any(row[7] is not None for row in self.history_scores)
+        header = f"{'Iter':<6} {'Dens_Obj':<12} {'Hvap_Obj':<12} {'LiqLiq':<12} {'Reg':<10} {'Total':<12} {'Grad':<12}"
+        if has_eps:
+            header += f" {'Eps_Obj':<12}"
         with open(path, 'w', encoding='utf-8') as f:
-            f.write(header + "-"*85 + "\n")
+            f.write(header + "\n" + "-"*(98 if has_eps else 85) + "\n")
             for r in self.history_scores:
-                f.write(f"{r[0]:<6d} {r[1]:<12.4e} {r[2]:<12.4e} {r[3]:<12.4e} {r[4]:<10.4e} {r[5]:<12.4e} {r[6]:<12.4e}\n")
+                line = f"{r[0]:<6d} {r[1]:<12.4e} {r[2]:<12.4e} {r[3]:<12.4e} {r[4]:<10.4e} {r[5]:<12.4e} {r[6]:<12.4e}"
+                if has_eps:
+                    line += " " + self._cell(r[7], 12, ".4e")
+                f.write(line + "\n")
     def _save_gradient_details(self, current_content, num, iter_dir):
         grad_sections = current_content.split("Total Gradient")
         if len(grad_sections) > 1:

@@ -1,11 +1,11 @@
 from pathlib import Path
+import math
 import sys
 
 import matplotlib
-from matplotlib.ticker import MaxNLocator
 
 matplotlib.use("Agg")
-
+from matplotlib.ticker import MaxNLocator  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -35,47 +35,62 @@ Iter   ligand_optgeo      ligand_vib         Regularization     Total           
 16     5.09026e+00        3.01705e+00        1.71587e-01        8.27890e+00        1.341e+02
 """
 
+LIQUID_DATA = """\
+Iter   Dens_Obj     Hvap_Obj     LiqLiq       Reg        Total        Grad
+-------------------------------------------------------------------------------------
+0      1.7601e+00   1.2899e+00   1.1011e+01   0.0000e+00 2.2009e+01   1.0080e+02
+1      9.1000e-01   4.0000e-01   5.0000e+00   1.0000e-01 9.0000e+00   4.0000e+01
+2      2.0000e-01   1.0000e-01   2.1000e+00   2.0000e-01 4.0000e+00   1.0000e+01
+"""
 
-def test_plot_and_save_uses_larger_fonts_without_background_grid(tmp_path):
+
+def _letters(fig):
+    return [text.get_text() for ax in fig.axes for text in ax.texts if text.get_text() in ("A", "B", "C", "D")]
+
+
+def test_score_figure_follows_the_paper_figures(tmp_path):
     data_path = tmp_path / "score-0016.data"
     data_path.write_text(SAMPLE_DATA, encoding="utf-8")
 
-    output_path, fig = plot_score.plot_and_save(
-        str(data_path),
-        show=False,
-        return_figure=True,
-    )
+    output_path, fig = plot_score.plot_and_save(str(data_path), show=False, return_figure=True)
 
+    assert Path(output_path) == tmp_path / "score-0016.png"
     assert Path(output_path).exists()
-    assert fig.get_size_inches()[0] == fig.get_size_inches()[1]
-    assert fig.get_size_inches()[0] >= 13.5
-
-    suptitle = fig._suptitle
-    assert suptitle is not None
-    assert suptitle.get_text() == "Optimization Progress: score-0016.data"
-    assert suptitle.get_fontsize() >= 20
-
-    fig.canvas.draw()
-    renderer = fig.canvas.get_renderer()
-    title_box = suptitle.get_window_extent(renderer=renderer)
-    top_left = fig.axes[0].get_position()
-    bottom_left = fig.axes[2].get_position()
-    top_right = fig.axes[1].get_position()
-    vertical_gap = top_left.y0 - (bottom_left.y0 + bottom_left.height)
-    horizontal_gap = top_right.x0 - (top_left.x0 + top_left.width)
-
-    assert vertical_gap >= 0.13
-    assert horizontal_gap >= 0.11
-
+    assert (tmp_path / "score-0016.pdf").exists()
+    assert fig._suptitle is None
+    assert [ax.get_title() for ax in fig.axes] == ["Target", "Regularization", "Total", "Gradient"]
+    assert _letters(fig) == ["A", "B", "C", "D"]
     for ax in fig.axes:
-        assert isinstance(ax.yaxis.get_major_locator(), MaxNLocator)
-        assert ax.title.get_fontsize() >= 20
-        assert ax.xaxis.label.get_fontsize() >= 20
-        assert ax.yaxis.label.get_fontsize() >= 20
-        assert ax.get_xticklabels()[0].get_fontsize() >= 18
-        assert ax.get_yticklabels()[0].get_fontsize() >= 18
-        assert len(ax.get_xticks()) < 17
+        assert ax.get_xlabel() == "Iteration"
+        assert ax.get_ylabel() == "Value"
+        assert ax.title.get_fontsize() == 22
+        assert ax.xaxis.label.get_fontsize() == 20
+        assert ax.get_xticklabels()[0].get_fontsize() == 18
         assert list(ax.get_xticks()) == [0, 2, 4, 6, 8, 10, 12, 14, 16]
+        assert ax.get_xlim() == (0.0, 16.0)
+        assert isinstance(ax.yaxis.get_major_locator(), MaxNLocator)
         assert not any(line.get_visible() for line in ax.get_xgridlines())
         assert not any(line.get_visible() for line in ax.get_ygridlines())
-        assert not title_box.overlaps(ax.get_tightbbox(renderer))
+    target = fig.axes[0].lines[0].get_ydata()
+    assert math.isclose(target[0], 37.8822 + 11.3270, rel_tol=1e-9)
+
+
+def test_missing_gradient_is_a_gap(tmp_path):
+    data_path = tmp_path / "score-0002.data"
+    lines = SAMPLE_DATA.replace("2.030e+02", "N/A").splitlines(True)[:5]  # header, separator, iterations 0-2
+    data_path.write_text("".join(lines), encoding="utf-8")
+
+    _, fig = plot_score.plot_and_save(str(data_path), show=False, return_figure=True)
+
+    gradient = fig.axes[3].lines[0].get_ydata()
+    assert math.isnan(gradient[2])
+
+
+def test_liquid_score_uses_the_liquid_objective_as_target(tmp_path):
+    data_path = tmp_path / "score-0002.data"
+    data_path.write_text(LIQUID_DATA, encoding="utf-8")
+
+    _, fig = plot_score.plot_and_save(str(data_path), show=False, return_figure=True)
+
+    assert list(fig.axes[0].lines[0].get_ydata()) == [11.011, 5.0, 2.1]
+    assert list(fig.axes[3].lines[0].get_ydata()) == [100.8, 40.0, 10.0]

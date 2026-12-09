@@ -2,10 +2,8 @@ from pathlib import Path
 import sys
 
 import matplotlib
-from matplotlib.ticker import MaxNLocator
 
 matplotlib.use("Agg")
-
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -37,54 +35,21 @@ Iter   Bonds        Angles       Dihedrals    Impropers
 """
 
 
-def test_plot_molecular_data_matches_plot_score_style(tmp_path):
+def test_rmsd_figure_uses_angstrom_and_degrees(tmp_path):
     data_path = tmp_path / "rmsd-history.data"
-    out_path = tmp_path / "bond_angle_rmsd.png"
     data_path.write_text(SAMPLE_DATA, encoding="utf-8")
+    output = tmp_path / "bond_angle_rmsd.png"
 
-    output_path, fig = plot_rmsd.plot_molecular_data(
-        str(data_path),
-        output_filename=str(out_path),
-        show=False,
-        return_figure=True,
-    )
+    output_path, fig = plot_rmsd.plot_molecular_data(str(data_path), str(output), show=False, return_figure=True)
 
     assert Path(output_path).exists()
-    assert fig.get_size_inches()[0] == fig.get_size_inches()[1]
-    assert fig.get_size_inches()[0] >= 13.5
-
-    suptitle = fig._suptitle
-    assert suptitle is not None
-    assert suptitle.get_text() == "Optimization Progress: rmsd-history.data"
-    assert suptitle.get_fontsize() >= 20
-
-    fig.canvas.draw()
-    renderer = fig.canvas.get_renderer()
-    title_box = suptitle.get_window_extent(renderer=renderer)
-    top_left = fig.axes[0].get_position()
-    bottom_left = fig.axes[2].get_position()
-    top_right = fig.axes[1].get_position()
-    vertical_gap = top_left.y0 - (bottom_left.y0 + bottom_left.height)
-    horizontal_gap = top_right.x0 - (top_left.x0 + top_left.width)
-
-    assert vertical_gap >= 0.13
-    assert horizontal_gap >= 0.11
-
-    expected_titles = ["Bonds", "Angles", "Dihedrals", "Impropers"]
-    actual_titles = [ax.get_title() for ax in fig.axes]
-    assert actual_titles == expected_titles
-
+    assert (tmp_path / "bond_angle_rmsd.pdf").exists()
+    assert fig._suptitle is None
+    assert [ax.get_title() for ax in fig.axes] == ["Bonds", "Angles", "Dihedrals", "Impropers"]
+    assert [ax.get_ylabel() for ax in fig.axes] == ["RMSD (Å)", "RMSD (°)", "RMSD (°)", "RMSD (°)"]
+    assert [text.get_text() for ax in fig.axes for text in ax.texts] == ["A", "B", "C", "D"]
     for ax in fig.axes:
-        assert isinstance(ax.yaxis.get_major_locator(), MaxNLocator)
-        assert ax.title.get_fontsize() >= 20
-        assert ax.xaxis.label.get_fontsize() >= 20
-        assert ax.yaxis.label.get_fontsize() >= 20
-        assert ax.get_xticklabels()[0].get_fontsize() >= 18
-        assert ax.get_yticklabels()[0].get_fontsize() >= 18
-        assert ax.get_xlabel() == "Iteration"
-        assert ax.get_ylabel() == "RMSD (nm)"
-        assert len(ax.get_xticks()) < 18
+        assert ax.get_xlim() == (0.0, 17.0)
         assert list(ax.get_xticks()) == [0, 2, 4, 6, 8, 10, 12, 14, 16]
         assert not any(line.get_visible() for line in ax.get_xgridlines())
-        assert not any(line.get_visible() for line in ax.get_ygridlines())
-        assert not title_box.overlaps(ax.get_tightbbox(renderer))
+    assert list(fig.axes[0].lines[0].get_ydata())[:2] == [0.016, 0.009]
